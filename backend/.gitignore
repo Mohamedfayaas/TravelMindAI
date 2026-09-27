@@ -1,0 +1,47 @@
+# Python & Virtual Environments
+.venv/
+.venv313/
+.env
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+*.pyc
+*.pyo
+*.pyd
+.Python
+__pycache__/
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+pytest_out.txt
+
+# Database files (auto-generated at runtime)
+*.sqlite
+*.sqlite3
+*.db
+test_db.sqlite
+travel_planner.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Distribution
+build/
+dist/
+*.egg-info/
+
+# Logs
+*.log
+logs/

@@ -1,0 +1,73 @@
+# Python & Virtual Environments
+.venv/
+.venv313/
+.env
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+*.pyc
+*.pyo
+*.pyd
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+pytest_out.txt
+*.sqlite
+*.db
+test_db.sqlite
+travel_planner.db
+
+# IDE & Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.sublime-project
+*.sublime-workspace
+
+# OS
+.DS_Store
+.env.local
+.env.*.local
+
+# Node (frontend)
+app/node_modules/
+app/dist/
+app/.env.local
+app/.env.*.local
+
+# Database cache
+__pycache__/
+*.pyo
+*.pyc
+*$py.class
+
+# Logs
+*.log
+logs/
+
+# Project-specific
+.hintrc

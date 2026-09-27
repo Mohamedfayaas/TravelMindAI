@@ -1,0 +1,150 @@
+import { Routes, Route } from 'react-router-dom';
+import { Toaster } from 'react-hot-toast';
+import { AuthProvider } from '@/context/AuthContext';
+import { Navbar } from '@/components/Navbar';
+import { ProtectedRoute } from '@/components/ProtectedRoute';
+import LandingPage from '@/pages/LandingPage';
+import LoginPage from '@/pages/LoginPage';
+import SignupPage from '@/pages/SignupPage';
+import DashboardPage from '@/pages/DashboardPage';
+import TripPlannerPage from '@/pages/TripPlannerPage';
+import ItineraryPage from '@/pages/ItineraryPage';
+import PackingAssistantPage from '@/pages/PackingAssistantPage';
+import PreferencesPage from '@/pages/PreferencesPage';
+import AdminDashboardPage from '@/pages/AdminDashboardPage';
+import RealtimePage from '@/pages/RealtimePage';
+import BudgetPage from '@/pages/BudgetPage';
+import { PublicTripPage } from '@/pages/PublicTripPage';
+import './App.css';
+
+function AppLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <>
+      <Navbar />
+      <main className="min-h-[calc(100vh-4rem)] bg-slate-50/50">{children}</main>
+    </>
+  );
+}
+
+function App() {
+  return (
+    <AuthProvider>
+      <Toaster
+        position="top-right"
+        toastOptions={{
+          duration: 4000,
+          style: {
+            background: '#fff',
+            border: '1px solid #e2e8f0',
+            borderRadius: '12px',
+            padding: '12px 16px',
+            boxShadow: '0 10px 40px -10px rgba(0,0,0,0.1)',
+          },
+          success: {
+            iconTheme: {
+              primary: '#0d9488',
+              secondary: '#fff',
+            },
+          },
+          error: {
+            iconTheme: {
+              primary: '#ef4444',
+              secondary: '#fff',
+            },
+          },
+        }}
+      />
+      <Routes>
+        {/* Public Routes */}
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
+        <Route path="/shared/:token" element={<PublicTripPage />} />
+
+        {/* Protected Routes */}
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <DashboardPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/plan"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <TripPlannerPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/trip/:id"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <ItineraryPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/trip/:id/packing-assistant"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <PackingAssistantPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/preferences"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <PreferencesPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <AdminDashboardPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/realtime"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <RealtimePage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/budget/:tripId"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <BudgetPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+      </Routes>
+    </AuthProvider>
+  );
+}
+
+export default App;
