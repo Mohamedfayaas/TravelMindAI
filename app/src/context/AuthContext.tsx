@@ -3,6 +3,7 @@ import axios from 'axios';
 import { authAPI } from '@/services/api';
 import type { User } from '@/types';
 import toast from 'react-hot-toast';
+import { clearPrivateTripData } from '@/services/offline-trip-cache';
 
 interface AuthContextType {
   user: User | null;
@@ -15,6 +16,31 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const CACHED_USER_KEY = 'travelmind:cached-user';
+
+function readCachedUser(): User | null {
+  const serialized = localStorage.getItem(CACHED_USER_KEY);
+  if (!serialized) return null;
+  try {
+    const value: unknown = JSON.parse(serialized);
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !('id' in value) ||
+      !('email' in value) ||
+      typeof value.id !== 'string' ||
+      typeof value.email !== 'string'
+    ) {
+      localStorage.removeItem(CACHED_USER_KEY);
+      return null;
+    }
+    return value as User;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    localStorage.removeItem(CACHED_USER_KEY);
+    return null;
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -30,13 +56,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const userData = await authAPI.getMe();
           if (userData) {
+            localStorage.setItem(CACHED_USER_KEY, JSON.stringify(userData));
             setUser(userData);
             setToken(storedToken);
           } else {
             localStorage.removeItem('token');
+            localStorage.removeItem(CACHED_USER_KEY);
+            clearPrivateTripData();
           }
         } catch {
-          localStorage.removeItem('token');
+          const cachedUser = readCachedUser();
+          if (cachedUser) {
+            setUser(cachedUser);
+            setToken(storedToken);
+          } else {
+            localStorage.removeItem('token');
+            clearPrivateTripData();
+          }
         }
       }
       setIsLoading(false);
@@ -47,12 +83,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string) => {
     try {
       const response = await authAPI.login(email, password);
-      localStorage.setItem('token', response.access_token);
-      setToken(response.access_token);
       const userData = await authAPI.getMe();
       if (!userData) {
         throw new Error('Unable to fetch user after login');
       }
+      const previousUser = readCachedUser();
+      if (previousUser && previousUser.id !== userData.id) {
+        clearPrivateTripData(previousUser.id);
+      }
+      localStorage.setItem('token', response.access_token);
+      localStorage.setItem(CACHED_USER_KEY, JSON.stringify(userData));
+      setToken(response.access_token);
       setUser(userData);
       toast.success('Welcome back!');
     } catch (error) {
@@ -69,12 +110,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signup = useCallback(async (email: string, password: string) => {
     try {
       const response = await authAPI.signup(email, password);
-      localStorage.setItem('token', response.access_token);
-      setToken(response.access_token);
       const userData = await authAPI.getMe();
       if (!userData) {
         throw new Error('Unable to fetch user after signup');
       }
+      const previousUser = readCachedUser();
+      if (previousUser && previousUser.id !== userData.id) {
+        clearPrivateTripData(previousUser.id);
+      }
+      localStorage.setItem('token', response.access_token);
+      localStorage.setItem(CACHED_USER_KEY, JSON.stringify(userData));
+      setToken(response.access_token);
       setUser(userData);
       toast.success('Account created successfully!');
     } catch (error) {
@@ -89,11 +135,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    clearPrivateTripData(user?.id);
     localStorage.removeItem('token');
+    localStorage.removeItem(CACHED_USER_KEY);
     setToken(null);
     setUser(null);
     toast.success('Logged out successfully');
-  }, []);
+  }, [user?.id]);
 
   return (
     <AuthContext.Provider

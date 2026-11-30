@@ -3,18 +3,18 @@ import WeatherCard from '@/components/realtime/WeatherCard';
 import AQICard from '@/components/realtime/AQICard';
 import ForecastCard from '@/components/realtime/ForecastCard';
 import CurrencyConverter from '@/components/realtime/CurrencyConverter';
-import GoogleMapPanel from '@/components/realtime/GoogleMapPanel';
+import InteractiveMapPanel from '@/components/realtime/InteractiveMapPanel';
 import { realtimeAPI } from '@/services/api';
 import { Button } from '@/components/ui/button';
 import toast from 'react-hot-toast';
 
 export default function RealtimePage() {
-  const [lat, setLat] = useState(51.5074);
-  const [lon, setLon] = useState(-0.1278);
+  const [lat, setLat] = useState(28.6047);
+  const [lon, setLon] = useState(77.1986);
   const [weather, setWeather] = useState<any | null>(null);
   const [aqi, setAqi] = useState<any | null>(null);
   const [forecast, setForecast] = useState<any | null>(null);
-  const [locationName, setLocationName] = useState('London');
+  const [locationName, setLocationName] = useState('New Delhi');
 
   const loadRealtimeData = async (nextLat: number, nextLon: number) => {
     try {
@@ -60,7 +60,7 @@ export default function RealtimePage() {
           <ForecastCard data={forecast} />
         </div>
 
-        <GoogleMapPanel
+        <InteractiveMapPanel
           location={{ lat, lon, name: locationName }}
           onLocationChange={handleLocationChange}
         />

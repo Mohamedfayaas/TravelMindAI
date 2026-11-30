@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -580,7 +581,8 @@ async def export_pdf(
             detail="Failed to generate PDF",
         )
 
-    filename = f"itinerary-{trip.destination.replace(' ', '-').lower()}-{trip.id}.pdf"
+    destination_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", trip.destination).strip("-_").lower()
+    filename = f"itinerary-{destination_slug or 'trip'}-{trip.id}.pdf"
 
     return StreamingResponse(
         io.BytesIO(pdf_bytes),

@@ -23,6 +23,7 @@ from app.schemas.collaboration import (
     ActivityVoteIn,
     ActivityVoteOut,
 )
+from app.services.collaboration_manager import collaboration_manager
 
 router = APIRouter(prefix="/trips", tags=["Collaboration"])
 
@@ -88,7 +89,7 @@ async def invite_collaborator(
         db.add(collaborator)
         await db.commit()
         await db.refresh(collaborator)
-        return CollaboratorOut(
+        collaborator_out = CollaboratorOut(
             id=collaborator.id,
             user_id=collaborator.user_id,
             email=invited_user.email,
@@ -96,6 +97,11 @@ async def invite_collaborator(
             is_active=collaborator.is_active,
             added_at=collaborator.added_at,
         )
+        await collaboration_manager.broadcast(
+            trip_id,
+            {"type": "collaborator.updated", "data": collaborator_out.model_dump(mode="json")},
+        )
+        return collaborator_out
 
     collaborator = TripCollaborator(
         trip_id=trip_id,
@@ -106,7 +112,7 @@ async def invite_collaborator(
     db.add(collaborator)
     await db.commit()
     await db.refresh(collaborator)
-    return CollaboratorOut(
+    collaborator_out = CollaboratorOut(
         id=collaborator.id,
         user_id=collaborator.user_id,
         email=invited_user.email,
@@ -114,6 +120,11 @@ async def invite_collaborator(
         is_active=collaborator.is_active,
         added_at=collaborator.added_at,
     )
+    await collaboration_manager.broadcast(
+        trip_id,
+        {"type": "collaborator.updated", "data": collaborator_out.model_dump(mode="json")},
+    )
+    return collaborator_out
 
 
 @router.get("/{trip_id}/collaborators", response_model=List[CollaboratorOut])
@@ -123,10 +134,14 @@ async def list_collaborators(
     db: AsyncSession = Depends(get_db),
 ):
     trip = await _get_trip(trip_id, db)
-    if trip.user_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the owner can view collaborators")
+    await _resolve_collaborator(trip, current_user, db)
 
-    result = await db.execute(select(TripCollaborator).where(TripCollaborator.trip_id == trip_id))
+    result = await db.execute(
+        select(TripCollaborator).where(
+            TripCollaborator.trip_id == trip_id,
+            TripCollaborator.is_active == True,
+        )
+    )
     collaborators = result.scalars().all()
     collaborators_out = []
     for collaborator in collaborators:
@@ -176,7 +191,7 @@ async def add_comment(
     await db.commit()
     await db.refresh(new_comment)
 
-    return CollaborationCommentOut(
+    comment_out = CollaborationCommentOut(
         id=new_comment.id,
         trip_id=new_comment.trip_id,
         user_id=new_comment.user_id,
@@ -185,6 +200,11 @@ async def add_comment(
         message=new_comment.message,
         created_at=new_comment.created_at,
     )
+    await collaboration_manager.broadcast(
+        trip_id,
+        {"type": "comment.created", "data": comment_out.model_dump(mode="json")},
+    )
+    return comment_out
 
 
 @router.get("/{trip_id}/comments", response_model=List[CollaborationCommentOut])
@@ -227,21 +247,37 @@ async def add_expense(
     trip = await _get_trip(trip_id, db)
     await _resolve_collaborator(trip, current_user, db)
 
+    split_with = list(dict.fromkeys(expense.split_with or []))
+    split_with = [user_id for user_id in split_with if user_id != current_user.id]
+    collaborators_result = await db.execute(
+        select(TripCollaborator.user_id).where(
+            TripCollaborator.trip_id == trip_id,
+            TripCollaborator.is_active == True,
+        )
+    )
+    allowed_participants = {trip.user_id, *collaborators_result.scalars().all()}
+    invalid_participants = set(split_with) - allowed_participants
+    if invalid_participants:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Expenses can only be split with active trip collaborators",
+        )
+
     new_expense = SharedExpense(
         trip_id=trip_id,
         description=expense.description,
         amount=expense.amount,
         paid_by_user_id=current_user.id,
-        split_with=expense.split_with or [],
+        split_with=split_with,
     )
     db.add(new_expense)
     await db.commit()
     await db.refresh(new_expense)
 
-    participants = [current_user.id] + (expense.split_with or [])
+    participants = list(dict.fromkeys([current_user.id, *split_with]))
     share = round(expense.amount / max(1, len(participants)), 2)
 
-    return SharedExpenseOut(
+    expense_out = SharedExpenseOut(
         id=new_expense.id,
         trip_id=new_expense.trip_id,
         description=new_expense.description,
@@ -252,6 +288,11 @@ async def add_expense(
         per_person_share=share,
         created_at=new_expense.created_at,
     )
+    await collaboration_manager.broadcast(
+        trip_id,
+        {"type": "expense.created", "data": expense_out.model_dump(mode="json")},
+    )
+    return expense_out
 
 
 @router.get("/{trip_id}/expenses", response_model=List[SharedExpenseOut])
@@ -271,8 +312,9 @@ async def get_expenses(
         if expense.paid_by_user_id is not None:
             user_result = await db.execute(select(User).where(User.id == expense.paid_by_user_id))
             paid_by = user_result.scalar_one_or_none()
-        participants = [expense.paid_by_user_id] + expense.split_with if expense.paid_by_user_id else expense.split_with
-        participants = [p for p in participants if p is not None]
+        participants = list(dict.fromkeys(
+            [p for p in [expense.paid_by_user_id, *expense.split_with] if p is not None]
+        ))
         share = round(expense.amount / max(1, len(participants)), 2)
         expenses_out.append(
             SharedExpenseOut(
@@ -326,7 +368,7 @@ async def create_activity_suggestion(
     await db.commit()
     await db.refresh(activity_sugg)
     
-    return ActivitySuggestionOut(
+    suggestion_out = ActivitySuggestionOut(
         id=activity_sugg.id,
         trip_id=activity_sugg.trip_id,
         itinerary_day_id=activity_sugg.itinerary_day_id,
@@ -343,6 +385,11 @@ async def create_activity_suggestion(
         skip_votes=0,
         user_vote=None,
     )
+    await collaboration_manager.broadcast(
+        trip_id,
+        {"type": "activity_suggestion.created", "data": suggestion_out.model_dump(mode="json")},
+    )
+    return suggestion_out
 
 
 @router.get("/{trip_id}/activity-suggestions", response_model=List[ActivitySuggestionOut])
@@ -442,13 +489,18 @@ async def vote_on_activity_suggestion(
         db.add(existing_vote)
         await db.commit()
         await db.refresh(existing_vote)
-        return ActivityVoteOut(
+        vote_out = ActivityVoteOut(
             id=existing_vote.id,
             suggestion_id=existing_vote.suggestion_id,
             user_id=existing_vote.user_id,
             vote_value=existing_vote.vote_value,
             created_at=existing_vote.created_at,
         )
+        await collaboration_manager.broadcast(
+            trip_id,
+            {"type": "activity_vote.updated", "data": vote_out.model_dump(mode="json")},
+        )
+        return vote_out
     else:
         # Create new vote
         new_vote = ActivityVote(
@@ -459,13 +511,18 @@ async def vote_on_activity_suggestion(
         db.add(new_vote)
         await db.commit()
         await db.refresh(new_vote)
-        return ActivityVoteOut(
+        vote_out = ActivityVoteOut(
             id=new_vote.id,
             suggestion_id=new_vote.suggestion_id,
             user_id=new_vote.user_id,
             vote_value=new_vote.vote_value,
             created_at=new_vote.created_at,
         )
+        await collaboration_manager.broadcast(
+            trip_id,
+            {"type": "activity_vote.updated", "data": vote_out.model_dump(mode="json")},
+        )
+        return vote_out
 
 
 @router.get("/{trip_id}/activity-suggestions/{suggestion_id}", response_model=ActivitySuggestionOut)

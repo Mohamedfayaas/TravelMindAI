@@ -15,6 +15,7 @@ import AdminDashboardPage from '@/pages/AdminDashboardPage';
 import RealtimePage from '@/pages/RealtimePage';
 import BudgetPage from '@/pages/BudgetPage';
 import { PublicTripPage } from '@/pages/PublicTripPage';
+import { TripReminderManager } from '@/components/TripReminderManager';
 import './App.css';
 
 function AppLayout({ children }: { children: React.ReactNode }) {
@@ -29,6 +30,7 @@ function AppLayout({ children }: { children: React.ReactNode }) {
 function App() {
   return (
     <AuthProvider>
+      <TripReminderManager />
       <Toaster
         position="top-right"
         toastOptions={{

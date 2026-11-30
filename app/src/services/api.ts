@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { clearPrivateTripData } from '@/services/offline-trip-cache';
 import type {
   TripFormData,
   UserPreferences,
@@ -11,6 +12,8 @@ import type {
   CollaborationComment,
   CollaborationCommentRequest,
   SharedExpense,
+  ActivitySuggestion,
+  ActivitySuggestionRequest,
   CollaborationExpenseRequest,
   AdminOverview,
   ErrorLog,
@@ -45,6 +48,8 @@ api.interceptors.response.use(
   (error) => {
     if (axios.isAxiosError(error) && error.response?.status === 401) {
       localStorage.removeItem('token');
+      localStorage.removeItem('travelmind:cached-user');
+      clearPrivateTripData();
       window.location.href = '/login';
     }
     return Promise.reject(error);
@@ -88,6 +93,19 @@ export const authAPI = {
 };
 
 export const tripsAPI = {
+  surpriseDestination: async (preferences: {
+    budget: number;
+    start_date?: string;
+    end_date?: string;
+    interests: string[];
+  }) => {
+    const response = await api.post<{ destination: string; reason?: string }>(
+      '/surprise-me',
+      preferences
+    );
+    return response.data;
+  },
+
   getBudgetAnalysis: async (tripId: string) => {
     try {
       const response = await api.get(`/budget/${tripId}`);
@@ -193,6 +211,23 @@ export const tripsAPI = {
 
   addExpense: async (tripId: string, payload: CollaborationExpenseRequest) => {
     const response = await api.post<SharedExpense>(`/trips/${tripId}/expenses`, payload);
+    return response.data;
+  },
+
+  getActivitySuggestions: async (tripId: string) => {
+    const response = await api.get<ActivitySuggestion[]>(`/trips/${tripId}/activity-suggestions`);
+    return response.data;
+  },
+
+  addActivitySuggestion: async (tripId: string, payload: ActivitySuggestionRequest) => {
+    const response = await api.post<ActivitySuggestion>(`/trips/${tripId}/activity-suggestions`, payload);
+    return response.data;
+  },
+
+  voteOnActivitySuggestion: async (tripId: string, suggestionId: number, voteValue: -1 | 0 | 1) => {
+    const response = await api.post(`/trips/${tripId}/activity-suggestions/${suggestionId}/vote`, {
+      vote_value: voteValue,
+    });
     return response.data;
   },
 };

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import date
@@ -7,11 +7,31 @@ from typing import List
 from app.core.dependencies import get_db, get_current_user
 from app.models.trip import Trip
 from app.models.user import User
-from app.services.booking_service import build_skyscanner_url, build_booking_url
+from app.services.booking_service import (
+    build_bus_search_url,
+    build_booking_url,
+    build_flight_search_url,
+    build_klook_search_url,
+    build_train_search_url,
+)
 from app.services.events_service import get_local_events
 from app.services.emergency_service import get_emergency_info
+from app.services.local_activities_service import get_nearby_activities
 from app.services.risk_analysis_service import RiskAnalysisService
-from app.schemas.trip_tools import BookingLinksOut, LocalEventsOut, EmergencyInfoOut, RiskAnalysisOut
+from app.schemas.trip_tools import (
+    BookingLinksOut,
+    LocalActivitiesOut,
+    LocalEventsOut,
+    EmergencyInfoOut,
+    RiskAnalysisOut,
+    DayRouteEstimateOut,
+    RouteEstimatesOut,
+    RouteStopOut,
+)
+from app.services.route_service import (
+    build_google_maps_directions_url,
+    get_driving_route,
+)
 from app.services.image_service import get_moodboard_images
 from app.schemas.trip_tools import MoodBoardOut
 from app.schemas.trip_tools import SplitCostIn, SplitCostOut
@@ -32,6 +52,7 @@ def _parse_dates(trip: Trip) -> tuple[date, date]:
 @router.get("/{trip_id}/booking-links", response_model=BookingLinksOut)
 async def get_booking_links(
     trip_id: int,
+    origin: str = Query(default="", max_length=120),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -42,10 +63,23 @@ async def get_booking_links(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
     start, end = _parse_dates(trip)
-    skyscanner = build_skyscanner_url(trip.destination, start, end, travelers=trip.travelers)
-    booking = build_booking_url(trip.destination, start, end, guests=trip.travelers)
-
-    return BookingLinksOut(skyscanner=skyscanner, booking=booking)
+    return BookingLinksOut(
+        destination=trip.destination,
+        start_date=start,
+        end_date=end,
+        travelers=trip.travelers,
+        flights=build_flight_search_url(
+            trip.destination,
+            start,
+            end,
+            travelers=trip.travelers,
+            origin=origin.strip(),
+        ),
+        trains=build_train_search_url(),
+        buses=build_bus_search_url(),
+        hotels=build_booking_url(trip.destination, start, end, guests=trip.travelers),
+        sightseeing=build_klook_search_url(f"{trip.destination} activities"),
+    )
 
 
 @router.get("/{trip_id}/local-events", response_model=LocalEventsOut)
@@ -67,6 +101,96 @@ async def get_events(
         return {"id": ev["id"], "title": ev["title"], "date": ev["date"], "venue": ev.get("venue", "")}
 
     return LocalEventsOut(events=[_normalize(e) for e in events])
+
+
+@router.get("/{trip_id}/local-activities", response_model=LocalActivitiesOut)
+async def get_activities(
+    trip_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = await db.execute(select(Trip).where(Trip.id == trip_id))
+    trip = stmt.scalar_one_or_none()
+    if not trip or trip.user_id != user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
+
+    try:
+        activities = await get_nearby_activities(trip.destination)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    activities_with_klook_search = [
+        {
+            **activity,
+            "klook_url": build_klook_search_url(f"{activity['name']} {trip.destination}"),
+        }
+        for activity in activities
+    ]
+    return LocalActivitiesOut(activities=activities_with_klook_search)
+
+
+@router.get("/{trip_id}/route-estimates", response_model=RouteEstimatesOut)
+async def get_route_estimates(
+    trip_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = await db.execute(select(Trip).where(Trip.id == trip_id))
+    trip = stmt.scalar_one_or_none()
+    if not trip or trip.user_id != user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
+
+    await db.refresh(trip, attribute_names=["itinerary_days"])
+    day_estimates = []
+    for day in trip.itinerary_days:
+        stops = []
+        for activity in day.activities or []:
+            location = activity.get("location") or {}
+            lat, lon = location.get("lat"), location.get("lng")
+            if (
+                isinstance(lat, (int, float))
+                and isinstance(lon, (int, float))
+                and -90 <= lat <= 90
+                and -180 <= lon <= 180
+            ):
+                stops.append(
+                    {
+                        "name": location.get("name") or activity.get("title") or "Stop",
+                        "lat": float(lat),
+                        "lon": float(lon),
+                    }
+                )
+
+        if len(stops) < 2:
+            continue
+        if len(stops) > 25:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Day {day.day_number} has more than 25 mapped stops",
+            )
+
+        try:
+            estimate = await get_driving_route(stops)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+            ) from exc
+
+        day_estimates.append(
+            DayRouteEstimateOut(
+                day_number=day.day_number,
+                **estimate,
+                stops=[RouteStopOut(**stop) for stop in stops],
+                google_maps_url=build_google_maps_directions_url(stops),
+            )
+        )
+
+    return RouteEstimatesOut(days=day_estimates)
 
 
 @router.get("/{trip_id}/emergency-info", response_model=EmergencyInfoOut)

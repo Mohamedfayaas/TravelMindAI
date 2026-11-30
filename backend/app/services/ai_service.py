@@ -1,6 +1,7 @@
 """AI service: structured prompt building + OpenAI API calls + validation."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import date, timedelta
@@ -19,6 +20,7 @@ from app.schemas.ai import (
     AIVariantResponse,
     AIVariantsResponse,
 )
+from app.services.local_activities_service import get_nearby_activities
 
 # Type for token usage tracking
 class TokenUsage:
@@ -39,17 +41,19 @@ RULES:
 2. Every day must have 3-6 activities with realistic times (HH:MM format)
 3. Activities should be diverse and match the user's interests
 4. Include meal suggestions for each day
-5. Costs should be realistic estimates in INR
+5. Activity costs should be realistic INR fees for the whole traveler group; set food activities to zero when they are ordinary meals
 6. Spread activities logically across the day (9:00 to 21:00)
 7. Include the destination's most popular attractions AND hidden gems
 8. Consider walking/transit time between locations
 9. Make descriptions engaging and specific (not generic)
+10. Use distinct named places and activities across the whole trip; never repeat a venue, activity title, or generic placeholder on another day
+11. Keep each day's stops geographically compact, allow realistic meal and transit breaks, and do not invent opening hours, entry fees, or coordinates
 
 OUTPUT FORMAT: Return a JSON object with a "days" array. Each day must have:
 - day (int): Day number
 - title (str): Themed title
 - activities (array): Each with id, time, title, description, type, cost, location {lat, lng, name}, duration
-- estimated_cost (int): Daily total
+- estimated_cost (int): Sum of activity fees for that day only; exclude accommodation, three meals, and local transport, which are estimated separately
 - meals {breakfast, lunch, dinner}: Meal suggestions
 - location {lat, lng, name}: Primary location
 
@@ -299,7 +303,7 @@ class AIService:
             logger.error(f"JSON parse error: {e}\nRaw: {cleaned[:500]}")
             raise
 
-    def _build_fallback_itinerary(
+    def build_fallback_itinerary(
         self,
         destination: str,
         start_date: date,
@@ -308,67 +312,227 @@ class AIService:
         interests: List[str],
         travelers: int,
         preferences: Optional[Dict[str, Any]] = None,
+        nearby_places: Optional[List[Dict[str, Any]]] = None,
     ) -> AIItineraryResponse:
-        """Create a deterministic itinerary when the AI provider is unavailable."""
+        """Create a varied itinerary, preferring named nearby places when available."""
         num_days = max(1, (end_date - start_date).days + 1)
-        interest_text = ", ".join(interests[:3]) if interests else "local highlights"
-        base_daily_budget = max(100, budget // max(1, num_days))
         destination_name = destination or "your destination"
+        interest_words = {interest.casefold() for interest in interests}
+
+        def place_activity_type(category: str) -> str:
+            category_lower = category.casefold()
+            if any(word in category_lower for word in ("restaurant", "cafe", "food", "street")):
+                return "food"
+            if any(word in category_lower for word in ("park", "nature", "outdoor", "garden")):
+                return "relaxation"
+            if any(word in category_lower for word in ("museum", "gallery", "historic", "worship", "theatre", "arts")):
+                return "culture"
+            if any(word in category_lower for word in ("market", "shopping")):
+                return "shopping"
+            if any(word in category_lower for word in ("theme park", "sports", "adventure")):
+                return "adventure"
+            return "sightseeing"
+
+        unique_places = []
+        seen_places = set()
+        for place in nearby_places or []:
+            name = str(place.get("name") or "").strip()
+            key = name.casefold()
+            if name and key not in seen_places:
+                seen_places.add(key)
+                unique_places.append({**place, "name": name})
+
+        morning_preferences = ["culture", "sightseeing", "adventure", "relaxation"]
+        afternoon_preferences = ["relaxation", "sightseeing", "culture", "shopping", "adventure"]
+        if interest_words.intersection({"nature", "adventure", "outdoors"}):
+            morning_preferences = ["adventure", "relaxation", "sightseeing", "culture"]
+            afternoon_preferences = ["relaxation", "adventure", "sightseeing", "culture", "shopping"]
+        if "shopping" in interest_words:
+            afternoon_preferences = ["shopping"] + [
+                activity_type for activity_type in afternoon_preferences if activity_type != "shopping"
+            ]
+        if "food" in interest_words:
+            afternoon_preferences.append("food")
+
+        place_pool = list(unique_places)
+
+        def select_place(preferred_types: List[str]) -> Optional[Dict[str, Any]]:
+            for activity_type in preferred_types:
+                for index, place in enumerate(place_pool):
+                    if place_activity_type(str(place.get("category") or "")) == activity_type:
+                        return place_pool.pop(index)
+            if "food" not in preferred_types:
+                for index, place in enumerate(place_pool):
+                    if place_activity_type(str(place.get("category") or "")) != "food":
+                        return place_pool.pop(index)
+            return None
+
+        generic_slots = {
+            "morning": [
+                ("Heritage quarter and architecture", "Choose a compact heritage area and explore at a comfortable pace."),
+                ("Museum or local history visit", "Pick a well-reviewed museum or cultural collection and allow time for a relaxed visit."),
+                ("Landmark and surrounding streets", "Visit a major public landmark and explore nearby streets without rushing."),
+                ("Local arts and craft district", "Look for a local gallery or artisan area and check visitor access before setting out."),
+                ("Historic buildings circuit", "Choose a short, walkable route between notable public buildings."),
+            ],
+            "food": [
+                ("Regional lunch experience", "Choose a well-reviewed local restaurant and try a regional specialty."),
+                ("Market and local flavours", "Browse a public market and select food stalls with current operating hours."),
+                ("Neighbourhood cafe break", "Take a relaxed meal break at a cafe close to the day's route."),
+                ("Traditional set-meal lunch", "Look for a local set meal or thali option that fits dietary needs."),
+                ("Local snacks and tasting stop", "Try a few regional snacks from established vendors rather than rushing between stops."),
+            ],
+            "afternoon": [
+                ("Garden pause before sunset", "Choose a public garden or green space for a shaded break before evening."),
+                ("Scenic viewpoint or waterfront", "Check local access and weather, then plan a short visit to a nearby viewpoint or waterfront."),
+                ("Gallery and relaxed shopping", "Combine a small gallery visit with browsing a nearby shopping street."),
+                ("Evening cultural experience", "Check local listings for a performance or community event before making plans."),
+                ("Easy nature trail", "Choose a short, accessible trail or park loop and allow time to return before dark."),
+            ],
+        }
+        time_patterns = [
+            ("09:00", "12:30", "16:00"),
+            ("08:30", "13:00", "15:30"),
+            ("09:30", "12:00", "17:00"),
+            ("08:30", "12:30", "16:30"),
+            ("09:00", "13:00", "17:30"),
+        ]
+        day_themes = [
+            "Landmarks and local flavours",
+            "Museums and green spaces",
+            "Markets and neighbourhood culture",
+            "Architecture and an easy outdoors break",
+            "Local arts and scenic time",
+        ]
+        meal_suggestions = [
+            {
+                "breakfast": "Try a nearby breakfast cafe or your accommodation's breakfast.",
+                "lunch": "Choose a well-reviewed restaurant close to the morning route.",
+                "dinner": "Keep dinner near your stay to avoid unnecessary late travel.",
+            },
+            {
+                "breakfast": "Have breakfast near the first stop and check its opening time.",
+                "lunch": "Look for a regional set meal close to the day's activities.",
+                "dinner": "Choose a local restaurant with options that fit your dietary needs.",
+            },
+            {
+                "breakfast": "Pick a cafe on the way to the day's first neighborhood.",
+                "lunch": "Take a relaxed lunch break near the market or museum area.",
+                "dinner": "Plan dinner near a well-connected transit stop.",
+            },
+            {
+                "breakfast": "Have a light breakfast close to your accommodation.",
+                "lunch": "Try a popular local lunch option and allow time to rest afterward.",
+                "dinner": "Choose an accessible restaurant and confirm its hours in advance.",
+            },
+            {
+                "breakfast": "Start with a nearby cafe or a simple meal at your stay.",
+                "lunch": "Keep lunch within the same area as the day's main stops.",
+                "dinner": "Leave the evening flexible for a nearby local dining option.",
+            },
+        ]
 
         days: list[AIItineraryDay] = []
+        used_activity_titles = set()
         for day_index in range(1, num_days + 1):
-            activity_specs = [
-                {
-                    "time": "09:00",
-                    "title": "Orientation walk",
-                    "description": f"Start the day with a relaxed overview of {destination_name} and its most iconic streets.",
-                    "type": "sightseeing",
-                    "cost": max(15, base_daily_budget // 8),
-                },
-                {
-                    "time": "13:00",
-                    "title": "Local food stop",
-                    "description": "Enjoy a well-reviewed local restaurant or market experience that suits the trip style.",
-                    "type": "food",
-                    "cost": max(20, base_daily_budget // 6),
-                },
-                {
-                    "time": "17:00",
-                    "title": f"{interest_text.title()} focus",
-                    "description": f"Spend the afternoon exploring the interests that matter most to this journey: {interest_text}.",
-                    "type": "culture" if "culture" in interest_text.lower() else "relaxation",
-                    "cost": max(25, base_daily_budget // 5),
-                },
+            times = time_patterns[(day_index - 1) % len(time_patterns)]
+            slots = [
+                ("morning", times[0], "2 hours", morning_preferences),
+                ("food", times[1], "1.5 hours", ["food"]),
+                ("afternoon", times[2], "1.5 hours", afternoon_preferences),
             ]
-            activities = [
-                {
-                    "id": f"activity-{day_index}-{idx}",
-                    "time": spec["time"],
-                    "title": spec["title"],
-                    "description": spec["description"],
-                    "type": spec["type"],
-                    "cost": spec["cost"],
-                    "location": {"lat": 0.0, "lng": 0.0, "name": destination_name},
-                    "duration": "2 hours",
-                }
-                for idx, spec in enumerate(activity_specs)
-            ]
+            activities = []
+            for slot_index, (slot_name, activity_time, duration, preferred_types) in enumerate(slots):
+                place = select_place(preferred_types)
+                if place:
+                    title = place["name"]
+                    category = str(place.get("category") or "local attraction")
+                    activity_type = place_activity_type(category)
+                    description = (
+                        f"Visit this mapped {category.lower()} near {destination_name}. "
+                        "Confirm current opening hours, entry rules, and fees before setting out."
+                    )
+                    location = None
+                    if place.get("lat") is not None and place.get("lon") is not None:
+                        location = {
+                            "lat": float(place["lat"]),
+                            "lng": float(place["lon"]),
+                            "name": title,
+                        }
+                else:
+                    title, description = generic_slots[slot_name][(day_index - 1) % 5]
+                    activity_type = (
+                        "food" if slot_name == "food"
+                        else "relaxation" if slot_name == "afternoon" and "nature" in interest_words
+                        else "sightseeing" if slot_name == "morning"
+                        else "culture"
+                    )
+                    description = f"{description} Check local access and travel time for {destination_name}."
+                    location = None
+
+                if title.casefold() in used_activity_titles:
+                    title = f"{title} - Day {day_index}"
+                used_activity_titles.add(title.casefold())
+                activities.append(
+                    {
+                        "id": f"activity-{day_index}-{slot_index}",
+                        "time": activity_time,
+                        "title": title,
+                        "description": description,
+                        "type": activity_type,
+                        "cost": 0,
+                        "location": location,
+                        "duration": duration,
+                    }
+                )
+
+            first_location = next((activity["location"] for activity in activities if activity["location"]), None)
             days.append(
                 AIItineraryDay(
                     day=day_index,
-                    title=f"Day {day_index}: {destination_name}",
+                    title=f"Day {day_index}: {day_themes[(day_index - 1) % len(day_themes)]}",
                     activities=activities,
                     estimated_cost=sum(activity["cost"] for activity in activities),
-                    meals={
-                        "breakfast": "Coffee and pastry",
-                        "lunch": "Casual local lunch",
-                        "dinner": "Dinner near the main attractions",
-                    },
-                    location={"lat": 0.0, "lng": 0.0, "name": destination_name},
+                    meals=meal_suggestions[(day_index - 1) % len(meal_suggestions)],
+                    location=first_location,
                 )
             )
 
         return AIItineraryResponse(days=days)
+
+    async def build_realistic_fallback_itinerary(
+        self,
+        destination: str,
+        start_date: date,
+        end_date: date,
+        budget: int,
+        interests: List[str],
+        travelers: int,
+        preferences: Optional[Dict[str, Any]] = None,
+    ) -> tuple[AIItineraryResponse, bool]:
+        """Add mapped OpenStreetMap places to the fallback plan when lookup succeeds."""
+        nearby_places: List[Dict[str, Any]] = []
+        try:
+            nearby_places = await asyncio.wait_for(
+                get_nearby_activities(destination),
+                timeout=12,
+            )
+        except (asyncio.TimeoutError, httpx.HTTPError, RuntimeError, ValueError) as exc:
+            logger.warning("Nearby place lookup failed for fallback itinerary: %s", exc)
+
+        return (
+            self.build_fallback_itinerary(
+                destination=destination,
+                start_date=start_date,
+                end_date=end_date,
+                budget=budget,
+                interests=interests,
+                travelers=travelers,
+                preferences=preferences,
+                nearby_places=nearby_places,
+            ),
+            bool(nearby_places),
+        )
 
     # ── Trip Generation ──────────────────────────────────────────────
 
@@ -403,8 +567,31 @@ class AIService:
                 if restrictions:
                     prompt_parts.append(f"Dietary restrictions: {', '.join(restrictions)}")
 
-        prompt_parts.append("\nGenerate a complete day-by-day itinerary with engaging activities.")
+        prompt_parts.append(
+            "\nGenerate a complete day-by-day itinerary with named, destination-specific places. "
+            "Do not repeat an activity title or venue on another day; avoid generic placeholders "
+            "such as 'orientation walk', 'local food stop', or 'interest focus'. Keep each day's "
+            "route geographically compact and include realistic meal, rest, and transit breaks. "
+            "Do not invent opening hours, entry fees, or uncertain coordinates."
+        )
         return "\n".join(prompt_parts)
+
+    @staticmethod
+    def _ensure_unique_activity_stops(itinerary: AIItineraryResponse) -> None:
+        seen_titles = set()
+        seen_places = set()
+        for day in itinerary.days:
+            for activity in day.activities:
+                title = " ".join(activity.title.casefold().split())
+                if title in seen_titles:
+                    raise ValueError(f"Repeated activity title across itinerary: {activity.title}")
+                seen_titles.add(title)
+
+                if activity.location:
+                    place_name = " ".join(activity.location.name.casefold().split())
+                    if place_name in seen_places:
+                        raise ValueError(f"Repeated venue across itinerary: {activity.location.name}")
+                    seen_places.add(place_name)
 
     async def generate_itinerary(
         self,
@@ -439,8 +626,10 @@ class AIService:
             )
             total_usage = usage or total_usage
             data = self._parse_json(raw)
-            return AIItineraryResponse.model_validate(data), total_usage
-        except (ValidationError, json.JSONDecodeError, KeyError, RuntimeError) as e:
+            itinerary = AIItineraryResponse.model_validate(data)
+            self._ensure_unique_activity_stops(itinerary)
+            return itinerary, total_usage
+        except (ValidationError, json.JSONDecodeError, KeyError, RuntimeError, ValueError) as e:
             error_message = str(e)
             logger.warning(f"First AI attempt failed: {error_message}. Retrying with correction.")
 
@@ -484,19 +673,22 @@ Original request: {user_prompt}"""
             total_usage.output_tokens += usage.output_tokens if usage else 0
             total_usage.total_tokens = total_usage.input_tokens + total_usage.output_tokens
             data = self._parse_json(raw)
-            return AIItineraryResponse.model_validate(data), total_usage
-        except (ValidationError, json.JSONDecodeError, RuntimeError) as e2:
+            itinerary = AIItineraryResponse.model_validate(data)
+            self._ensure_unique_activity_stops(itinerary)
+            return itinerary, total_usage
+        except (ValidationError, json.JSONDecodeError, RuntimeError, ValueError) as e2:
             logger.warning(f"AI retry also failed: {e2}. Using deterministic fallback itinerary.")
+            fallback, _ = await self.build_realistic_fallback_itinerary(
+                destination=destination,
+                start_date=start_date,
+                end_date=end_date,
+                budget=budget,
+                interests=interests,
+                travelers=travelers,
+                preferences=preferences,
+            )
             return (
-                self._build_fallback_itinerary(
-                    destination=destination,
-                    start_date=start_date,
-                    end_date=end_date,
-                    budget=budget,
-                    interests=interests,
-                    travelers=travelers,
-                    preferences=preferences,
-                ),
+                fallback,
                 TokenUsage(input_tokens=0, output_tokens=0),
             )
 

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import List
+from io import BytesIO
+from xml.sax.saxutils import escape
 
 try:
     from weasyprint import HTML, CSS
@@ -188,15 +189,15 @@ class PDFService:
     def generate_itinerary_pdf(self, trip: TripDetailOut) -> bytes:
         """Generate a PDF from a trip detail schema.
 
-        Returns raw PDF bytes. Falls back to plain text if WeasyPrint unavailable.
+        Returns valid PDF bytes, using ReportLab if WeasyPrint is unavailable.
         """
         if not WEASYPRINT_AVAILABLE:
-            return self._generate_text_fallback(trip)
+            return self._generate_reportlab_fallback(trip)
 
         try:
             from jinja2 import Template
         except ImportError:
-            return self._generate_simple_pdf(trip)
+            return self._generate_reportlab_fallback(trip)
 
         template = Template(HTML_TEMPLATE)
 
@@ -242,55 +243,153 @@ class PDFService:
             generated_at=datetime.now().strftime("%B %d, %Y"),
         )
 
-        pdf = HTML(string=html_content).write_pdf()
-        return pdf
+        try:
+            pdf = HTML(string=html_content).write_pdf()
+            if pdf.startswith(b"%PDF-"):
+                return pdf
+            logger.warning("WeasyPrint returned an invalid PDF; using ReportLab fallback")
+        except Exception:
+            logger.exception("WeasyPrint failed; using ReportLab PDF fallback")
+        return self._generate_reportlab_fallback(trip)
 
-    def _generate_simple_pdf(self, trip: TripDetailOut) -> bytes:
-        """Simple PDF generation with basic HTML."""
-        lines = [
-            "<!DOCTYPE html>",
-            "<html><head><meta charset='utf-8'>",
-            "<style>",
-            "body { font-family: Arial; color: #333; margin: 2cm; }",
-            "h1 { color: #0d9488; }",
-            ".day { border: 1px solid #ddd; padding: 1rem; margin: 1rem 0; border-radius: 8px; }",
-            ".activity { margin: 0.5rem 0; padding-left: 1rem; border-left: 3px solid #0d9488; }",
-            "</style></head><body>",
-            f"<h1>{trip.destination}</h1>",
-            f"<p>{trip.start_date} to {trip.end_date} | Budget: ₹{trip.budget} | {trip.travelers} travelers</p>",
+    @staticmethod
+    def _pdf_text(value: object) -> str:
+        text = str(value).replace("₹", "INR ")
+        return escape(text.encode("cp1252", errors="replace").decode("cp1252"))
+
+    def _generate_reportlab_fallback(self, trip: TripDetailOut) -> bytes:
+        """Create a valid, paginated itinerary PDF without native rendering libraries."""
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
+
+        buffer = BytesIO()
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=A4,
+            rightMargin=20 * mm,
+            leftMargin=20 * mm,
+            topMargin=18 * mm,
+            bottomMargin=20 * mm,
+            title=f"{trip.destination} itinerary",
+            author="TravelMind",
+        )
+        base_styles = getSampleStyleSheet()
+        title_style = ParagraphStyle(
+            "TravelMindTitle",
+            parent=base_styles["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=23,
+            leading=28,
+            textColor=colors.HexColor("#0f766e"),
+            alignment=0,
+            spaceAfter=8,
+        )
+        metadata_style = ParagraphStyle(
+            "TravelMindMetadata",
+            parent=base_styles["Normal"],
+            fontName="Helvetica",
+            fontSize=10,
+            leading=15,
+            textColor=colors.HexColor("#475569"),
+            spaceAfter=14,
+        )
+        day_style = ParagraphStyle(
+            "TravelMindDay",
+            parent=base_styles["Heading2"],
+            fontName="Helvetica-Bold",
+            fontSize=15,
+            leading=19,
+            textColor=colors.HexColor("#0f172a"),
+            spaceBefore=12,
+            spaceAfter=4,
+        )
+        activity_style = ParagraphStyle(
+            "TravelMindActivity",
+            parent=base_styles["Normal"],
+            fontName="Helvetica",
+            fontSize=9,
+            leading=13,
+            textColor=colors.HexColor("#334155"),
+            leftIndent=8,
+            spaceAfter=8,
+        )
+        meal_style = ParagraphStyle(
+            "TravelMindMeal",
+            parent=activity_style,
+            fontSize=8,
+            leading=11,
+            textColor=colors.HexColor("#78350f"),
+            leftIndent=0,
+            spaceAfter=3,
+        )
+
+        story = [
+            Paragraph(self._pdf_text(trip.destination), title_style),
+            Paragraph(
+                f"{trip.start_date} to {trip.end_date} &nbsp;|&nbsp; "
+                f"Budget: INR {trip.budget:,} &nbsp;|&nbsp; {trip.travelers} travelers",
+                metadata_style,
+            ),
+            HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#14b8a6")),
+            Spacer(1, 8),
         ]
 
         for day in trip.itinerary_days:
-            lines.append(f'<div class="day"><h2>Day {day.day_number}: {day.title}</h2>')
+            story.append(
+                Paragraph(
+                    f"Day {day.day_number}: {self._pdf_text(day.title)}",
+                    day_style,
+                )
+            )
+            story.append(
+                Paragraph(
+                    f"Estimated day cost: INR {day.estimated_cost:,}",
+                    metadata_style,
+                )
+            )
             for act in day.activities:
-                lines.append(f'<div class="activity">')
-                lines.append(f'<strong>{act.time} - {act.title}</strong> (₹{act.cost})<br>')
-                lines.append(f'{act.description}<br>')
-                lines.append(f'<small>{act.duration}</small>')
-                lines.append('</div>')
-            lines.append(f'<p><em>Estimated cost: ₹{day.estimated_cost}</em></p>')
-            lines.append('</div>')
+                location = (
+                    f" &nbsp;|&nbsp; {self._pdf_text(act.location.name)}"
+                    if act.location
+                    else ""
+                )
+                story.append(
+                    Paragraph(
+                        f"<b>{self._pdf_text(act.time)} &nbsp; "
+                        f"{self._pdf_text(act.title)}</b> &nbsp; "
+                        f"<font color='#0f766e'>INR {act.cost:,}</font><br/>"
+                        f"{self._pdf_text(act.description)}<br/>"
+                        f"<font color='#64748b'>{self._pdf_text(act.duration)}{location}</font>",
+                        activity_style,
+                    )
+                )
 
-        lines.append('</body></html>')
+            meals = day.meal_suggestions
+            for label in ("breakfast", "lunch", "dinner"):
+                meal = getattr(meals, label, None)
+                if meal:
+                    story.append(
+                        Paragraph(
+                            f"<b>{label.title()}:</b> {self._pdf_text(meal)}",
+                            meal_style,
+                        )
+                    )
+            story.append(Spacer(1, 8))
 
-        html = "\n".join(lines)
-        return HTML(string=html).write_pdf()
+        def draw_footer(canvas, doc):
+            canvas.saveState()
+            canvas.setFont("Helvetica", 8)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(doc.leftMargin, 10 * mm, "TravelMind itinerary")
+            canvas.drawRightString(
+                A4[0] - doc.rightMargin,
+                10 * mm,
+                f"Page {doc.page}",
+            )
+            canvas.restoreState()
 
-    def _generate_text_fallback(self, trip: TripDetailOut) -> bytes:
-        """Plain text fallback when WeasyPrint is not installed."""
-        lines = [
-            f"=== {trip.destination} ===",
-            f"Dates: {trip.start_date} to {trip.end_date}",
-            f"Budget: ₹{trip.budget} | Travelers: {trip.travelers}",
-            "",
-        ]
-        for day in trip.itinerary_days:
-            lines.append(f"--- Day {day.day_number}: {day.title} ---")
-            for act in day.activities:
-                lines.append(f"  {act.time} | {act.title} (₹{act.cost})")
-                lines.append(f"    {act.description}")
-                lines.append(f"    Duration: {act.duration}")
-                lines.append("")
-                lines.append(f"  Day cost: ₹{day.estimated_cost}")
-            lines.append("")
-        return "\n".join(lines).encode("utf-8")
+        document.build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
+        return buffer.getvalue()

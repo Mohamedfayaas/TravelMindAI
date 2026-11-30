@@ -16,13 +16,13 @@ import {
   SheetClose,
 } from '@/components/ui/sheet';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { TravelLogoMark } from '@/components/TravelLogoMark';
 import {
   Compass,
   LayoutDashboard,
   Settings,
   LogOut,
   Menu,
-  Plane,
   Shield,
 } from 'lucide-react';
 
@@ -53,9 +53,7 @@ export function Navbar() {
         <div className="flex h-16 items-center justify-between">
           {/* Logo */}
           <Link to="/" className="flex items-center gap-2 group">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 shadow-lg shadow-teal-500/20 group-hover:shadow-teal-500/40 transition-shadow">
-              <Plane className="h-5 w-5 text-white" />
-            </div>
+            <TravelLogoMark className="h-9 w-9 rounded-xl transition-transform group-hover:-rotate-6" />
             <span className="text-xl font-bold bg-gradient-to-r from-teal-600 to-cyan-600 bg-clip-text text-transparent">
               TravelMind
             </span>

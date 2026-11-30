@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuth } from '@/context/AuthContext';
 import { tripsAPI } from '@/services/api';
 import type {
+  ActivitySuggestion,
   Collaborator,
   CollaborationComment,
   CollaborationCommentRequest,
@@ -11,49 +13,199 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Loader2, MessageSquare, CreditCard, Users } from 'lucide-react';
+import { Activity, CreditCard, Loader2, MessageSquare, ThumbsDown, ThumbsUp, Users, Wifi, WifiOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 interface CollaborationPanelProps {
   tripId: string;
+  days: Array<{ id?: number; day_number: number; title: string }>;
 }
 
-export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
+export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
+  const { token, user } = useAuth();
   const [collaborators, setCollaborators] = useState<Collaborator[]>([]);
   const [comments, setComments] = useState<CollaborationComment[]>([]);
   const [expenses, setExpenses] = useState<SharedExpense[]>([]);
+  const [activitySuggestions, setActivitySuggestions] = useState<ActivitySuggestion[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'viewer' | 'editor'>('viewer');
   const [commentMessage, setCommentMessage] = useState('');
   const [expenseDescription, setExpenseDescription] = useState('');
   const [expenseAmount, setExpenseAmount] = useState('');
-  const [expenseSplitWith, setExpenseSplitWith] = useState('');
+  const [expenseSplitWith, setExpenseSplitWith] = useState<number[]>([]);
+  const [suggestionDayId, setSuggestionDayId] = useState('');
+  const [suggestionTitle, setSuggestionTitle] = useState('');
+  const [suggestionDescription, setSuggestionDescription] = useState('');
+  const [suggestionCost, setSuggestionCost] = useState('0');
+  const [suggestionType, setSuggestionType] = useState('sightseeing');
   const [loading, setLoading] = useState(true);
   const [isInviting, setIsInviting] = useState(false);
   const [isCommenting, setIsCommenting] = useState(false);
   const [isAddingExpense, setIsAddingExpense] = useState(false);
+  const [isSuggesting, setIsSuggesting] = useState(false);
+  const [isLive, setIsLive] = useState(false);
+  const [onlineCount, setOnlineCount] = useState(0);
 
-  useEffect(() => {
-    void loadCollaborationData();
-  }, [tripId]);
+  const expenseTotal = useMemo(
+    () => expenses.reduce((total, expense) => total + expense.amount, 0),
+    [expenses],
+  );
+  const expenseBalances = useMemo(() => {
+    const balances = new Map<number, number>();
+    const names = new Map<number, string>();
+    const currentUserId = Number(user?.id);
 
-  const loadCollaborationData = async () => {
+    if (Number.isFinite(currentUserId) && currentUserId > 0) {
+      names.set(currentUserId, 'You');
+    }
+    collaborators.forEach((collaborator) => {
+      names.set(collaborator.user_id, collaborator.user_id === currentUserId ? 'You' : collaborator.email);
+    });
+
+    expenses.forEach((expense) => {
+      const participants = [...new Set(
+        [expense.paid_by_user_id, ...expense.split_with].filter(
+          (id): id is number => typeof id === 'number',
+        ),
+      )];
+      if (participants.length === 0) return;
+
+      const share = expense.amount / participants.length;
+      if (typeof expense.paid_by_user_id === 'number') {
+        balances.set(
+          expense.paid_by_user_id,
+          (balances.get(expense.paid_by_user_id) ?? 0) + expense.amount,
+        );
+      }
+      participants.forEach((participantId) => {
+        balances.set(participantId, (balances.get(participantId) ?? 0) - share);
+      });
+    });
+
+    return [...balances.entries()]
+      .filter(([, balance]) => Math.abs(balance) >= 0.01)
+      .map(([userId, balance]) => ({
+        userId,
+        name: names.get(userId) ?? `Traveler ${userId}`,
+        balance,
+      }))
+      .sort((left, right) => right.balance - left.balance);
+  }, [collaborators, expenses, user?.id]);
+
+  const expenseParticipants = collaborators.filter(
+    (collaborator) => collaborator.is_active && collaborator.user_id !== Number(user?.id),
+  );
+
+  const loadCollaborationData = useCallback(async () => {
     setLoading(true);
     try {
-      const [collabs, commentsData, expensesData] = await Promise.all([
+      const [collabs, commentsData, expensesData, suggestionsData] = await Promise.all([
         tripsAPI.getCollaborators(tripId),
         tripsAPI.getComments(tripId),
         tripsAPI.getExpenses(tripId),
+        tripsAPI.getActivitySuggestions(tripId),
       ]);
       setCollaborators(collabs);
       setComments(commentsData);
       setExpenses(expensesData);
+      setActivitySuggestions(suggestionsData);
     } catch (err) {
       toast.error('Failed to load collaboration data');
     } finally {
       setLoading(false);
     }
-  };
+  }, [tripId]);
+
+  useEffect(() => {
+    void loadCollaborationData();
+  }, [loadCollaborationData]);
+
+  useEffect(() => {
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: number | undefined;
+
+    const connect = () => {
+      if (disposed || !token) return;
+
+      const apiUrl = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
+      const wsProtocol = apiUrl.startsWith('https') ? 'wss:' : 'ws:';
+      const apiOrigin = apiUrl.replace(/^https?:/, '').replace(/\/api\/?$/, '');
+      const url = `${wsProtocol}${apiOrigin}/api/trips/${tripId}/collaboration?token=${encodeURIComponent(token)}`;
+      socket = new WebSocket(url);
+
+      socket.onopen = () => setIsLive(true);
+      socket.onmessage = (event) => {
+        let message: { type?: string; data?: any; online?: number; error?: string };
+        try {
+          message = JSON.parse(event.data);
+        } catch (error) {
+          console.error('Unable to parse collaboration update', error);
+          return;
+        }
+
+        if (message.type === 'connected' || message.type === 'presence.updated') {
+          setOnlineCount(message.online ?? 0);
+        } else if (message.type === 'comment.created' && message.data) {
+          setComments((current) =>
+            current.some((item) => item.id === message.data.id)
+              ? current
+              : [...current, message.data].sort(
+                  (left, right) => new Date(left.created_at).getTime() - new Date(right.created_at).getTime(),
+                ),
+          );
+        } else if (message.type === 'expense.created' && message.data) {
+          setExpenses((current) =>
+            current.some((item) => item.id === message.data.id)
+              ? current
+              : [...current, message.data].sort(
+                  (left, right) => new Date(left.created_at).getTime() - new Date(right.created_at).getTime(),
+                ),
+          );
+        } else if (message.type === 'activity_suggestion.created' && message.data) {
+          setActivitySuggestions((current) =>
+            current.some((item) => item.id === message.data.id)
+              ? current
+              : [...current, message.data].sort(
+                  (left, right) => new Date(left.created_at).getTime() - new Date(right.created_at).getTime(),
+                ),
+          );
+        } else if (message.type === 'activity_vote.updated') {
+          void tripsAPI.getActivitySuggestions(tripId).then(setActivitySuggestions).catch(() => {
+            toast.error('Could not refresh activity votes');
+          });
+        } else if (message.type === 'collaborator.updated') {
+          void tripsAPI.getCollaborators(tripId).then(setCollaborators).catch(() => {
+            toast.error('Could not refresh collaborator access');
+          });
+        } else if (message.type === 'error') {
+          console.error('Collaboration connection rejected', message.error);
+        }
+      };
+      socket.onclose = () => {
+        setIsLive(false);
+        if (!disposed) reconnectTimer = window.setTimeout(connect, 3000);
+      };
+      socket.onerror = () => socket?.close();
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      socket?.close();
+    };
+  }, [tripId, token]);
+
+  useEffect(() => {
+    if (!suggestionDayId && days[0]?.id !== undefined) {
+      setSuggestionDayId(String(days[0].id));
+    }
+  }, [days, suggestionDayId]);
+
+  useEffect(() => {
+    setExpenseSplitWith(expenseParticipants.map((collaborator) => collaborator.user_id));
+  }, [collaborators, user?.id]);
 
   const handleInvite = async () => {
     if (!inviteEmail.trim()) return;
@@ -92,30 +244,70 @@ export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
   };
 
   const handleExpenseSubmit = async () => {
-    if (!expenseDescription.trim() || !expenseAmount.trim()) return;
+    const amount = Number(expenseAmount);
+    if (!expenseDescription.trim() || !Number.isInteger(amount) || amount < 1) {
+      toast.error('Enter a description and a whole-rupee amount greater than zero');
+      return;
+    }
     setIsAddingExpense(true);
-    const splitIds = expenseSplitWith
-      .split(',')
-      .map((value) => Number(value.trim()))
-      .filter((id) => !Number.isNaN(id));
 
     const payload: CollaborationExpenseRequest = {
-      description: expenseDescription,
-      amount: Number(expenseAmount),
-      split_with: splitIds,
+      description: expenseDescription.trim(),
+      amount,
+      split_with: expenseSplitWith,
     };
 
     try {
-      await tripsAPI.addExpense(tripId, payload);
+      const createdExpense = await tripsAPI.addExpense(tripId, payload);
+      setExpenses((current) =>
+        current.some((item) => item.id === createdExpense.id)
+          ? current
+          : [...current, createdExpense].sort(
+              (left, right) => new Date(left.created_at).getTime() - new Date(right.created_at).getTime(),
+            ),
+      );
       setExpenseDescription('');
       setExpenseAmount('');
-      setExpenseSplitWith('');
       toast.success('Expense recorded!');
-      await loadCollaborationData();
     } catch {
       toast.error('Failed to add expense');
     } finally {
       setIsAddingExpense(false);
+    }
+  };
+
+  const handleSuggestionSubmit = async () => {
+    if (!suggestionTitle.trim() || !suggestionDescription.trim() || !suggestionDayId) return;
+    setIsSuggesting(true);
+    try {
+      const suggestion = await tripsAPI.addActivitySuggestion(tripId, {
+        activity_title: suggestionTitle.trim(),
+        description: suggestionDescription.trim(),
+        estimated_cost: Number(suggestionCost) || 0,
+        activity_type: suggestionType,
+        itinerary_day_id: Number(suggestionDayId),
+      });
+      setActivitySuggestions((current) =>
+        current.some((item) => item.id === suggestion.id) ? current : [...current, suggestion],
+      );
+      setSuggestionTitle('');
+      setSuggestionDescription('');
+      setSuggestionCost('0');
+      toast.success('Activity suggested to your trip group');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to suggest activity');
+    } finally {
+      setIsSuggesting(false);
+    }
+  };
+
+  const handleVote = async (suggestionId: number, voteValue: -1 | 1) => {
+    try {
+      await tripsAPI.voteOnActivitySuggestion(tripId, suggestionId, voteValue);
+      const updated = await tripsAPI.getActivitySuggestions(tripId);
+      setActivitySuggestions(updated);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to vote on activity');
     }
   };
 
@@ -136,6 +328,10 @@ export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
           <CardTitle className="flex items-center gap-2">
             <Users className="h-5 w-5 text-teal-600" />
             Collaboration
+            <span className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${isLive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+              {isLive ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+              {isLive ? `Live · ${onlineCount} online` : 'Reconnecting'}
+            </span>
           </CardTitle>
         </CardHeader>
         <CardContent className="grid gap-6 md:grid-cols-2">
@@ -200,6 +396,113 @@ export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
+            <Activity className="h-5 w-5 text-violet-600" />
+            Group activity ideas
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {days.filter((day) => day.id !== undefined).length > 0 ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              <select
+                aria-label="Itinerary day for activity"
+                value={suggestionDayId}
+                onChange={(event) => setSuggestionDayId(event.target.value)}
+                className="h-10 rounded-md border border-slate-200 bg-white px-3 text-sm"
+              >
+                {days.filter((day) => day.id !== undefined).map((day) => (
+                  <option key={day.id} value={day.id}>
+                    Day {day.day_number}: {day.title}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Activity category"
+                value={suggestionType}
+                onChange={(event) => setSuggestionType(event.target.value)}
+                className="h-10 rounded-md border border-slate-200 bg-white px-3 text-sm"
+              >
+                {['sightseeing', 'culture', 'food', 'adventure', 'relaxation', 'shopping', 'nightlife'].map((type) => (
+                  <option key={type} value={type}>{type}</option>
+                ))}
+              </select>
+              <Input
+                placeholder="Activity name"
+                value={suggestionTitle}
+                onChange={(event) => setSuggestionTitle(event.target.value)}
+                maxLength={255}
+              />
+              <Input
+                type="number"
+                min="0"
+                placeholder="Estimated cost (₹)"
+                value={suggestionCost}
+                onChange={(event) => setSuggestionCost(event.target.value)}
+              />
+              <Textarea
+                className="md:col-span-2"
+                placeholder="Why should the group add this activity?"
+                value={suggestionDescription}
+                onChange={(event) => setSuggestionDescription(event.target.value)}
+                maxLength={1000}
+              />
+              <Button
+                onClick={handleSuggestionSubmit}
+                disabled={isSuggesting || !suggestionTitle.trim() || !suggestionDescription.trim()}
+                className="md:col-span-2 rounded-xl"
+              >
+                {isSuggesting ? 'Sharing idea...' : 'Suggest activity'}
+              </Button>
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">Add itinerary days before suggesting group activities.</p>
+          )}
+
+          <div className="space-y-3">
+            {activitySuggestions.length === 0 ? (
+              <p className="text-sm text-slate-500">No group activity ideas yet.</p>
+            ) : (
+              activitySuggestions.map((suggestion) => (
+                <div key={suggestion.id} className="rounded-2xl border border-slate-200 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-slate-900">{suggestion.activity_title}</p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Day {days.find((day) => day.id === suggestion.itinerary_day_id)?.day_number ?? '?'} · {suggestion.activity_type} · Suggested by {suggestion.suggested_by_email}
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-amber-50 px-2 py-1 text-xs text-amber-800">₹{suggestion.estimated_cost}</span>
+                  </div>
+                  <p className="mt-2 text-sm text-slate-700">{suggestion.description}</p>
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={suggestion.user_vote === 1 ? 'default' : 'outline'}
+                      aria-label={`Support ${suggestion.activity_title}`}
+                      onClick={() => void handleVote(suggestion.id, 1)}
+                    >
+                      <ThumbsUp className="mr-1 h-4 w-4" /> {suggestion.support_votes}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={suggestion.user_vote === -1 ? 'default' : 'outline'}
+                      aria-label={`Skip ${suggestion.activity_title}`}
+                      onClick={() => void handleVote(suggestion.id, -1)}
+                    >
+                      <ThumbsDown className="mr-1 h-4 w-4" /> {suggestion.skip_votes}
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
             <MessageSquare className="h-5 w-5 text-cyan-600" />
             Comments
           </CardTitle>
@@ -236,10 +539,36 @@ export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <CreditCard className="h-5 w-5 text-amber-600" />
-            Shared Expenses
+            Live trip expenses
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-xl bg-amber-50 p-4">
+              <p className="text-sm text-amber-800">Total recorded</p>
+              <p className="mt-1 text-2xl font-semibold text-amber-950">₹{expenseTotal.toLocaleString('en-IN')}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-4">
+              <p className="text-sm text-slate-600">Settlement balances</p>
+              <p className="mt-1 text-sm text-slate-700">
+                {expenseBalances.length === 0
+                  ? 'Everyone is settled'
+                  : 'Positive balances are owed back; negative balances are owed.'}
+              </p>
+            </div>
+          </div>
+          {expenseBalances.length > 0 && (
+            <div className="space-y-2">
+              {expenseBalances.map((balance) => (
+                <div key={balance.userId} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm">
+                  <span className="font-medium text-slate-700">{balance.name}</span>
+                  <span className={balance.balance > 0 ? 'font-semibold text-emerald-700' : 'font-semibold text-rose-700'}>
+                    {balance.balance > 0 ? 'gets back' : 'owes'} ₹{Math.abs(balance.balance).toFixed(2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="grid gap-3 md:grid-cols-2">
             <Input
               placeholder="Expense description"
@@ -249,15 +578,35 @@ export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
             <Input
               placeholder="Amount"
               type="number"
+              min="1"
+              step="1"
               value={expenseAmount}
               onChange={(event) => setExpenseAmount(event.target.value)}
             />
           </div>
-          <Input
-            placeholder="Split with user IDs, comma separated"
-            value={expenseSplitWith}
-            onChange={(event) => setExpenseSplitWith(event.target.value)}
-          />
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-slate-700">Split equally with</p>
+            {expenseParticipants.length === 0 ? (
+              <p className="text-xs text-slate-500">Only you are included. Invite a collaborator to share expenses.</p>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {expenseParticipants.map((collaborator) => (
+                  <label key={collaborator.user_id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={expenseSplitWith.includes(collaborator.user_id)}
+                      onChange={(event) => {
+                        setExpenseSplitWith((current) => event.target.checked
+                          ? [...new Set([...current, collaborator.user_id])]
+                          : current.filter((id) => id !== collaborator.user_id));
+                      }}
+                    />
+                    {collaborator.email}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
           <Button onClick={handleExpenseSubmit} disabled={isAddingExpense} className="rounded-xl">
             {isAddingExpense ? 'Saving...' : 'Record Expense'}
           </Button>
@@ -273,9 +622,10 @@ export function CollaborationPanel({ tripId }: CollaborationPanelProps) {
                     <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">₹{expense.amount}</span>
                   </div>
                   <p className="text-sm text-slate-600">
-                    Paid by {expense.paid_by_user_email || 'Unknown'} • Split between {expense.split_with.length + 1} people
+                  Paid by {expense.paid_by_user_email || 'Unknown'} • Split between {[...new Set([expense.paid_by_user_id, ...expense.split_with].filter((id) => typeof id === 'number'))].length} people
                   </p>
                   <p className="text-xs text-slate-500">Share: ₹{expense.per_person_share.toFixed(2)}</p>
+                  <p className="mt-1 text-xs text-slate-400">{new Date(expense.created_at).toLocaleString()}</p>
                 </div>
               ))
             )}

@@ -36,6 +36,10 @@ class BudgetRecommendationOut(BaseModel):
 class DailySpendingPredictionOut(BaseModel):
     day_number: int
     predicted_cost: int
+    accommodation_cost: int
+    food_cost: int
+    transport_cost: int
+    activity_cost: int
     status: str
 
 

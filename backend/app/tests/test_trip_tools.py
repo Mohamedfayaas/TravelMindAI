@@ -1,3 +1,5 @@
+from urllib.parse import parse_qs, urlparse
+
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient
@@ -256,9 +258,36 @@ async def test_trip_tools_endpoints_return_data(auth_client: AsyncClient) -> Non
     assert trip_resp.status_code == 201, trip_resp.text
     trip_id = trip_resp.json()["id"]
 
-    booking_resp = await auth_client.get(f"/api/trips/{trip_id}/booking-links")
+    booking_resp = await auth_client.get(
+        f"/api/trips/{trip_id}/booking-links",
+        params={"origin": "London"},
+    )
     assert booking_resp.status_code == 200, booking_resp.text
-    assert "skyscanner" in booking_resp.json()
+    booking_links = booking_resp.json()
+    assert booking_links["destination"] == "Paris, France"
+    assert booking_links["start_date"] == "2025-09-01"
+    assert booking_links["end_date"] == "2025-09-03"
+    assert booking_links["travelers"] == 2
+    flight_query = parse_qs(urlparse(booking_links["flights"]).query)["q"][0]
+    assert "from London to Paris, France" in flight_query
+    assert "2025-09-01" in flight_query
+    assert "2025-09-03" in flight_query
+    assert urlparse(booking_links["trains"]).netloc == "www.irctc.co.in"
+    assert urlparse(booking_links["buses"]).netloc == "www.redbus.in"
+    hotel_query = parse_qs(urlparse(booking_links["hotels"]).query)
+    assert hotel_query["ss"] == ["Paris, France"]
+    assert hotel_query["checkin_year"] == ["2025"]
+    assert hotel_query["checkout_year"] == ["2025"]
+    assert hotel_query["group_adults"] == ["2"]
+    klook_url = booking_links["sightseeing"]
+    assert urlparse(klook_url).netloc == "www.klook.com"
+    assert parse_qs(urlparse(klook_url).query)["query"] == ["Paris, France activities"]
+
+    pdf_resp = await auth_client.get(f"/api/trips/{trip_id}/export-pdf")
+    assert pdf_resp.status_code == 200, pdf_resp.text
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert pdf_resp.content.startswith(b"%PDF-")
+    assert "attachment;" in pdf_resp.headers["content-disposition"]
 
     events_resp = await auth_client.get(f"/api/trips/{trip_id}/local-events")
     assert events_resp.status_code == 200, events_resp.text
@@ -267,6 +296,96 @@ async def test_trip_tools_endpoints_return_data(auth_client: AsyncClient) -> Non
     emergency_resp = await auth_client.get(f"/api/trips/{trip_id}/emergency-info")
     assert emergency_resp.status_code == 200, emergency_resp.text
     assert emergency_resp.json()["police"]
+
+
+@pytest.mark.asyncio
+@patch("app.api.routes.trip_tools.get_nearby_activities", new_callable=AsyncMock)
+async def test_local_activity_includes_klook_search(mock_activities, auth_client: AsyncClient) -> None:
+    mock_activities.return_value = [
+        {
+            "id": "meenakshi-temple",
+            "name": "Meenakshi Amman Temple",
+            "category": "attraction",
+            "lat": 9.9195,
+            "lon": 78.1193,
+            "distance_meters": 0,
+            "opening_hours": None,
+            "website": None,
+            "map_url": "https://www.openstreetmap.org/",
+            "source": "OpenStreetMap",
+        }
+    ]
+    trip_resp = await auth_client.post(
+        "/api/trips/generate",
+        json={
+            "destination": "Madurai, Tamil Nadu, India",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-02",
+            "budget": 10000,
+            "interests": ["culture"],
+            "travelers": 2,
+        },
+    )
+    assert trip_resp.status_code == 201, trip_resp.text
+
+    response = await auth_client.get(f"/api/trips/{trip_resp.json()['id']}/local-activities")
+
+    assert response.status_code == 200, response.text
+    activity = response.json()["activities"][0]
+    assert activity["lat"] == 9.9195
+    assert activity["lon"] == 78.1193
+    assert "fee" in activity
+    assert "charge" in activity
+    assert "checked_at" in activity
+    assert parse_qs(urlparse(activity["klook_url"]).query)["query"] == [
+        "Meenakshi Amman Temple Madurai, Tamil Nadu, India"
+    ]
+
+
+@pytest.mark.asyncio
+@patch("app.api.routes.trip_tools.get_driving_route", new_callable=AsyncMock)
+@patch("app.api.routes.trips.AIService.generate_itinerary", new_callable=AsyncMock)
+async def test_route_estimates_use_mapped_itinerary_stops(
+    mock_trip_generate, mock_get_route, auth_client: AsyncClient
+) -> None:
+    mock_trip_generate.return_value = make_mock_itinerary_response()
+    mock_get_route.return_value = {
+        "distance_meters": 2400,
+        "duration_seconds": 720,
+        "legs": [
+            {
+                "origin": "City Center",
+                "destination": "Cafe",
+                "distance_meters": 2400,
+                "duration_seconds": 720,
+            }
+        ],
+    }
+    trip_resp = await auth_client.post(
+        "/api/trips/generate",
+        json={
+            "destination": "London, United Kingdom",
+            "start_date": "2026-10-01",
+            "end_date": "2026-10-02",
+            "budget": 1500,
+            "interests": ["culture"],
+            "travelers": 1,
+        },
+    )
+    assert trip_resp.status_code == 201, trip_resp.text
+
+    response = await auth_client.get(
+        f"/api/trips/{trip_resp.json()['id']}/route-estimates"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["source"] == "OSRM"
+    assert body["includes_live_traffic"] is False
+    assert body["days"][0]["distance_meters"] == 2400
+    assert body["days"][0]["legs"][0]["origin"] == "City Center"
+    assert "google.com/maps/dir/" in body["days"][0]["google_maps_url"]
+    mock_get_route.assert_awaited_once()
 
 
 def test_risk_analysis_service_adds_health_alert_actions():

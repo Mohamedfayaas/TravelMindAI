@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { tripsAPI } from '@/services/api';
+import { realtimeAPI, tripsAPI } from '@/services/api';
 import type { Trip, DayItinerary, TripVariant, ChatMessage } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -45,7 +45,25 @@ import { RiskAnalysisCard } from '@/components/RiskAnalysisCard';
 import { CollaborationPanel } from '@/components/CollaborationPanel';
 import { DayFeedback } from '@/components/DayFeedback';
 import { TripTools } from '@/components/TripTools';
+import { TripCalendarActions } from '@/components/TripCalendarActions';
 import { MoodBoard } from '@/components/MoodBoard';
+import { MaduraiSightseeingGuide } from '@/components/MaduraiSightseeingGuide';
+import { useAuth } from '@/context/AuthContext';
+import { getOfflineTrip, saveOfflineTrip } from '@/services/offline-trip-cache';
+
+type DestinationMapLocation = {
+  lat: number;
+  lng: number;
+  name: string;
+};
+
+type GeocodeResponse = {
+  normalized?: {
+    lat?: number | null;
+    lon?: number | null;
+    display_name?: string | null;
+  };
+};
 
 // Fix Leaflet icons
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
@@ -81,7 +99,12 @@ const activityColors: Record<string, string> = {
 
 export default function ItineraryPage() {
   const { id } = useParams<{ id: string }>();
+  const { user } = useAuth();
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [isOfflineCopy, setIsOfflineCopy] = useState(false);
+  const [destinationLocation, setDestinationLocation] = useState<DestinationMapLocation | null>(null);
+  const [isLoadingDestinationLocation, setIsLoadingDestinationLocation] = useState(false);
+  const [destinationLocationError, setDestinationLocationError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'cards' | 'map'>('cards');
   const [expandedDays, setExpandedDays] = useState<Set<number>>(new Set([0]));
@@ -92,6 +115,7 @@ export default function ItineraryPage() {
   const [showVariants, setShowVariants] = useState(false);
   const [variants, setVariants] = useState<TripVariant[]>([]);
   const [isLoadingVariants, setIsLoadingVariants] = useState(false);
+  const [isExportingPDF, setIsExportingPDF] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -103,12 +127,32 @@ export default function ItineraryPage() {
       .then((data) => {
         if (!isActive) return;
         setTrip(data);
+        setIsOfflineCopy(false);
+        if (user?.id) {
+          try {
+            saveOfflineTrip(user.id, data);
+          } catch (error) {
+            console.error('Could not save an offline trip copy.', error);
+            toast.error('Trip loaded, but this browser could not save an offline copy.');
+          }
+        }
         if (data.itinerary_days) {
           setExpandedDays(new Set(data.itinerary_days.map((_, i) => i)));
         }
       })
       .catch(() => {
-        if (isActive) toast.error('Failed to load trip');
+        if (!isActive) return;
+        const cachedTrip = user?.id && id ? getOfflineTrip(user.id, id) : null;
+        if (cachedTrip) {
+          setTrip(cachedTrip);
+          setIsOfflineCopy(true);
+          if (cachedTrip.itinerary_days) {
+            setExpandedDays(new Set(cachedTrip.itinerary_days.map((_, i) => i)));
+          }
+          toast('Showing the saved offline itinerary. Live tools need an internet connection.');
+        } else {
+          toast.error('Failed to load trip. No offline copy is available on this device.');
+        }
       })
       .finally(() => {
         if (isActive) setIsLoading(false);
@@ -117,7 +161,81 @@ export default function ItineraryPage() {
     return () => {
       isActive = false;
     };
-  }, [id]);
+  }, [id, user?.id]);
+
+  useEffect(() => {
+    if (!trip || viewMode !== 'map') return;
+
+    const hasMappedActivities = trip.itinerary_days?.some((day) =>
+      day.activities.some((activity) => activity.location)
+    ) ?? false;
+    if (hasMappedActivities) {
+      setDestinationLocation(null);
+      setIsLoadingDestinationLocation(false);
+      return;
+    }
+
+    const dayLocation = trip.itinerary_days?.find(
+      (day) =>
+        typeof day.location_lat === 'number' &&
+        Number.isFinite(day.location_lat) &&
+        typeof day.location_lng === 'number' &&
+        Number.isFinite(day.location_lng)
+    );
+    if (
+      dayLocation &&
+      typeof dayLocation.location_lat === 'number' &&
+      typeof dayLocation.location_lng === 'number'
+    ) {
+      setDestinationLocation({
+        lat: dayLocation.location_lat,
+        lng: dayLocation.location_lng,
+        name: dayLocation.location_name || trip.destination,
+      });
+      setDestinationLocationError(null);
+      setIsLoadingDestinationLocation(false);
+      return;
+    }
+
+    let isActive = true;
+    setDestinationLocation(null);
+    setDestinationLocationError(null);
+    setIsLoadingDestinationLocation(true);
+
+    void realtimeAPI
+      .geocode(trip.destination)
+      .then((result: GeocodeResponse) => {
+        if (!isActive) return;
+        const location = result?.normalized;
+        if (
+          typeof location?.lat !== 'number' ||
+          !Number.isFinite(location.lat) ||
+          typeof location.lon !== 'number' ||
+          !Number.isFinite(location.lon)
+        ) {
+          setDestinationLocationError(`Could not locate ${trip.destination}.`);
+          return;
+        }
+
+        setDestinationLocation({
+          lat: location.lat,
+          lng: location.lon,
+          name: location.display_name || trip.destination,
+        });
+      })
+      .catch(() => {
+        if (isActive) {
+          setDestinationLocationError(`Could not load the map for ${trip.destination}.`);
+        }
+      })
+      .finally(() => {
+        if (isActive) setIsLoadingDestinationLocation(false);
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [trip, viewMode]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -166,16 +284,33 @@ export default function ItineraryPage() {
 
   const handleExportPDF = async () => {
     if (!trip) return;
+    setIsExportingPDF(true);
+    let objectUrl: string | null = null;
     try {
       const blob = await tripsAPI.exportPDF(trip.id);
-      const url = window.URL.createObjectURL(blob);
+      if (blob.size === 0 || blob.type !== 'application/pdf') {
+        throw new Error('The server did not return a valid PDF file.');
+      }
+      const downloadUrl = window.URL.createObjectURL(blob);
+      objectUrl = downloadUrl;
       const a = document.createElement('a');
-      a.href = url;
-      a.download = `trip-${trip.destination}.pdf`;
+      const destinationSlug = trip.destination
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'trip';
+      a.href = downloadUrl;
+      a.download = `itinerary-${destinationSlug}-${trip.id}.pdf`;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1000);
+      objectUrl = null;
       toast.success('PDF downloaded!');
     } catch {
+      if (objectUrl) window.URL.revokeObjectURL(objectUrl);
       toast.error('Failed to export PDF');
+    } finally {
+      setIsExportingPDF(false);
     }
   };
 
@@ -249,6 +384,9 @@ export default function ItineraryPage() {
             day: day.day_number,
           })) || []
     ) || [];
+  const mapCenter = allLocations.length > 0
+    ? { lat: allLocations[0].lat, lng: allLocations[0].lng }
+    : destinationLocation;
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-[#f5f8f7] px-4 py-8 sm:px-6 lg:px-8">
@@ -291,10 +429,15 @@ export default function ItineraryPage() {
             <Button
               variant="outline"
               onClick={handleExportPDF}
+              disabled={isExportingPDF}
               className="rounded-xl"
             >
-              <Download className="h-4 w-4 mr-2" />
-              PDF
+              {isExportingPDF ? (
+                <Spinner className="mr-2 h-4 w-4" />
+              ) : (
+                <Download className="mr-2 h-4 w-4" />
+              )}
+              {isExportingPDF ? 'Preparing PDF...' : 'Download PDF'}
             </Button>
             <Button
               variant="outline"
@@ -325,12 +468,25 @@ export default function ItineraryPage() {
         onOpenChange={setIsShareOpen}
       />
 
+      {isOfflineCopy && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Offline copy · live booking, route, and nearby-place data are unavailable until you reconnect.
+        </div>
+      )}
+
+      <div className="mb-6">
+        <TripCalendarActions trip={trip} />
+      </div>
+
       <div className="mb-6 space-y-6">
         <BudgetOptimizerCard tripId={trip.id} />
         <PackingAssistantPanel tripId={trip.id} />
         <RiskAnalysisCard tripId={trip.id} />
-        <CollaborationPanel tripId={trip.id} />
+        <CollaborationPanel tripId={trip.id} days={trip.itinerary_days ?? []} />
         <TripTools tripId={trip.id} />
+        {trip.destination.toLocaleLowerCase().includes('madurai') && (
+          <MaduraiSightseeingGuide />
+        )}
         <MoodBoard tripId={trip.id} />
         <div className="flex gap-3 flex-wrap">
           <Link
@@ -403,20 +559,27 @@ export default function ItineraryPage() {
             exit={{ opacity: 0 }}
             className="rounded-2xl overflow-hidden border border-slate-200 shadow-lg"
           >
-            {allLocations.length === 0 ? (
+            {!mapCenter ? (
               <div className="flex min-h-[360px] items-center justify-center bg-white p-8 text-center">
                 <div>
-                  <Map className="mx-auto mb-3 h-10 w-10 text-slate-300" />
-                  <p className="font-semibold text-slate-800">No mapped stops yet</p>
-                  <p className="mt-1 text-sm text-slate-500">Locations will appear here when your itinerary includes them.</p>
+                  {isLoadingDestinationLocation ? (
+                    <Spinner className="mx-auto mb-3" />
+                  ) : (
+                    <Map className="mx-auto mb-3 h-10 w-10 text-slate-300" />
+                  )}
+                  <p className="font-semibold text-slate-800">
+                    {isLoadingDestinationLocation
+                      ? `Loading the ${trip.destination} map...`
+                      : destinationLocationError || `Map unavailable for ${trip.destination}.`}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Mapped itinerary stops will appear here when available.
+                  </p>
                 </div>
               </div>
             ) : <MapContainer
-              center={
-                allLocations.length > 0
-                  ? [allLocations[0].lat, allLocations[0].lng]
-                  : [40.7128, -74.006]
-              }
+              key={`${trip.id}-${mapCenter.lat}-${mapCenter.lng}`}
+              center={[mapCenter.lat, mapCenter.lng]}
               zoom={13}
               style={{ height: '500px', width: '100%' }}
             >
@@ -436,6 +599,16 @@ export default function ItineraryPage() {
                   </Popup>
                 </Marker>
               ))}
+              {allLocations.length === 0 && destinationLocation && (
+                <Marker position={[destinationLocation.lat, destinationLocation.lng]}>
+                  <Popup>
+                    <div className="p-2">
+                      <p className="font-semibold">{destinationLocation.name}</p>
+                      <p className="text-sm text-slate-600">Trip destination</p>
+                    </div>
+                  </Popup>
+                </Marker>
+              )}
               {allLocations.length > 1 && (
                 <Polyline
                   positions={allLocations.map((loc) => [loc.lat, loc.lng])}
@@ -682,7 +855,7 @@ function DayCard({
               </span>
               <span className="flex items-center gap-1">
                 <DollarSign className="h-3.5 w-3.5" />
-                ₹{day.estimated_cost}
+                Activity fees ₹{day.estimated_cost.toLocaleString('en-IN')}
               </span>
             </div>
           </div>
@@ -745,10 +918,16 @@ function DayCard({
                             {activity.duration}
                           </span>
                           {activity.location && (
-                            <span className="flex items-center gap-1">
+                            <a
+                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${activity.location.lat},${activity.location.lng}`)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={`Open ${activity.location.name} in Google Maps`}
+                              className="flex items-center gap-1 hover:underline"
+                            >
                               <MapPin className="h-3 w-3" />
                               {activity.location.name}
-                            </span>
+                            </a>
                           )}
                         </div>
                       </div>

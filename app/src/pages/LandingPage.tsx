@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
+import { TravelLogoMark } from '@/components/TravelLogoMark';
 import {
   Compass,
   MapPin,
@@ -316,7 +317,7 @@ export default function LandingPage() {
       {/* Footer */}
       <footer className="py-8 bg-slate-900 text-slate-400 text-center text-sm">
         <div className="flex items-center justify-center gap-2 mb-2">
-          <Compass className="h-5 w-5 text-teal-500" />
+          <TravelLogoMark className="h-8 w-8 rounded-lg" />
           <span className="font-semibold text-white">TravelMind</span>
         </div>
         <p>© 2024 TravelMind. All rights reserved.</p>

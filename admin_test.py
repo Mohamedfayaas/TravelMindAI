@@ -4,8 +4,9 @@ import urllib.request
 import urllib.error
 
 import uuid
+from pathlib import Path
 
-base = 'http://127.0.0.1:8001/api'
+base = 'http://127.0.0.1:8000/api'
 email = f"admincheck-{uuid.uuid4().hex[:8]}@example.com"
 
 try:
@@ -15,11 +16,11 @@ try:
         token = json.loads(resp.read())['access_token']
     print('TOKEN_OK')
 
-    conn = sqlite3.connect(r'C:\Users\USER\OneDrive\Desktop\pro-3\backend\travel_planner.db')
-    cur = conn.cursor()
-    cur.execute(f"UPDATE users SET role='admin' WHERE email='{email}'")
-    conn.commit()
-    conn.close()
+    db_path = Path(__file__).resolve().parent / "backend" / "travel_planner.db"
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE users SET role='admin' WHERE email=?", (email,))
+        conn.commit()
 
     req = urllib.request.Request(base + '/admin/cost-dashboard', headers={'Authorization': f'Bearer {token}'})
     with urllib.request.urlopen(req) as resp:

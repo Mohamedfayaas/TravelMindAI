@@ -20,7 +20,7 @@ class AIActivity(BaseModel):
     title: str = Field(..., description="Short activity name, e.g. 'Tokyo Tower Visit'")
     description: str = Field(..., description="1-2 sentence engaging description of the activity")
     type: str = Field(..., description="One of: sightseeing, food, adventure, relaxation, culture, shopping, nightlife, transit")
-    cost: int = Field(..., ge=0, description="Estimated cost in INR for this activity")
+    cost: int = Field(..., ge=0, description="Estimated INR activity fee for the whole traveler group; zero for free activities and meals")
     location: Optional[AIActivityLocation] = Field(None, description="Geographic coordinates if known")
     duration: str = Field(..., description="Duration as human-readable string, e.g. '2 hours'")
 
@@ -44,7 +44,7 @@ class AIItineraryDay(BaseModel):
     day: int = Field(..., ge=1, description="Day number starting from 1")
     title: str = Field(..., description="Themed day title, e.g. 'Day 1: Arrival & City Exploration'")
     activities: List[AIActivity] = Field(..., min_length=2, description="List of activities for this day")
-    estimated_cost: int = Field(..., ge=0, description="Total estimated cost for this day in INR")
+    estimated_cost: int = Field(..., ge=0, description="Sum of activity fees in INR; excludes accommodation, meals, and local transport")
     meals: AIMeals = Field(default_factory=AIMeals, description="Meal suggestions for the day")
     location: Optional[AIActivityLocation] = Field(None, description="Primary location for this day")
 

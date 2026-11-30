@@ -3,6 +3,11 @@ from typing import Dict
 # Minimal emergency info dataset for a few sample destinations.
 # In production, replace with a curated dataset or external data source.
 _EMERGENCY_INFO = {
+    "India": {
+        "police": "100",
+        "ambulance": "108",
+        "embassy_advice": "For nationwide emergency response, dial 112.",
+    },
     "France": {
         "police": "+33 17 00 00 00",
         "ambulance": "+33 15 00 00 00",
@@ -15,13 +20,25 @@ _EMERGENCY_INFO = {
     },
 }
 
+_INDIA_DESTINATIONS = (
+    "coimbatore",
+    "kovai",
+    "tamil nadu",
+)
+
 
 def get_emergency_info(country_or_destination: str) -> Dict:
     # Attempt straightforward country match first
     key = country_or_destination.strip()
-    info = _EMERGENCY_INFO.get(key)
+    info = next(
+        (value for country, value in _EMERGENCY_INFO.items() if country.lower() == key.lower()),
+        None,
+    )
     if info:
         return info
+
+    if any(destination in key.lower() for destination in _INDIA_DESTINATIONS):
+        return _EMERGENCY_INFO["India"]
 
     # Try naive mapping by prefix
     for k in _EMERGENCY_INFO.keys():

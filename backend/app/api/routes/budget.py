@@ -23,7 +23,7 @@ router = APIRouter(tags=["budget"])
     "/{trip_id}",
     response_model=BudgetAnalysisOut,
     summary="Analyze a trip budget",
-    description="Return AI-driven budget analysis, recommendations, and daily spending predictions for a trip.",
+    description="Return trip-budget analysis and destination-based daily cost estimates for a trip.",
 )
 async def analyze_trip_budget(
     trip_id: int = Path(..., gt=0, description="Unique trip identifier"),

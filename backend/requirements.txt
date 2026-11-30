@@ -14,7 +14,7 @@ passlib[bcrypt]==1.7.4
 pyjwt==2.10.1
 
 # AI / LLM
-openai==1.55.0
+openai==1.55.3
 
 # Validation & Settings
 pydantic==2.13.4
@@ -27,6 +27,7 @@ slowapi==0.1.9
 
 # PDF Generation
 weasyprint==62.3
+reportlab==5.1.2
 
 # HTTP Client (for tests)
 httpx==0.28.1

@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { differenceInCalendarDays, format, isAfter, isBefore, parseISO, startOfToday } from 'date-fns';
 import { tripsAPI } from '@/services/api';
+import { getDestinationImage, type DestinationImage } from '@/services/destination-images';
 import type { Trip } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -26,6 +28,86 @@ import {
   Plane,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+
+const fallbackDestinationImage: DestinationImage = {
+  url: 'https://images.unsplash.com/photo-1488646953014-85cb44e25828?w=800&q=80',
+  alt: 'Travel map and planning essentials',
+};
+
+function TripDestinationImage({ destination, thumbnail }: { destination: string; thumbnail?: string }) {
+  const [image, setImage] = useState(fallbackDestinationImage);
+
+  useEffect(() => {
+    let isActive = true;
+    setImage(fallbackDestinationImage);
+
+    if (thumbnail) {
+      setImage({ url: thumbnail, alt: `${destination} trip destination` });
+      return () => {
+        isActive = false;
+      };
+    }
+
+    void getDestinationImage(destination)
+      .then((destinationImage) => {
+        if (isActive && destinationImage) setImage(destinationImage);
+      })
+      .catch(() => {
+        if (isActive) setImage(fallbackDestinationImage);
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [destination, thumbnail]);
+
+  return (
+    <>
+      <img
+        src={image.url}
+        alt={image.alt}
+        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+        onError={() => {
+          if (thumbnail && image.url === thumbnail) {
+            void getDestinationImage(destination)
+              .then((destinationImage) => setImage(destinationImage ?? fallbackDestinationImage))
+              .catch(() => setImage(fallbackDestinationImage));
+            return;
+          }
+          setImage(fallbackDestinationImage);
+        }}
+      />
+      {image.attributionUrl && (
+        <a
+          href={image.attributionUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="absolute bottom-2 right-2 z-10 rounded bg-black/55 px-1.5 py-1 text-[10px] text-white/90 hover:bg-black/75"
+          onClick={(event) => event.stopPropagation()}
+        >
+          Wikimedia Commons
+        </a>
+      )}
+    </>
+  );
+}
+
+type TripTimingStatus = 'Upcoming' | 'In progress' | 'Completed';
+
+function getTripTimingStatus(trip: Trip): TripTimingStatus {
+  const today = startOfToday();
+  if (isBefore(parseISO(trip.end_date), today)) return 'Completed';
+  if (isAfter(parseISO(trip.start_date), today)) return 'Upcoming';
+  return 'In progress';
+}
+
+function formatTripDateRange(trip: Trip): string {
+  return `${format(parseISO(trip.start_date), 'MMM d')} – ${format(parseISO(trip.end_date), 'MMM d, yyyy')}`;
+}
+
+function getTripDurationDays(trip: Trip): number {
+  return Math.max(1, differenceInCalendarDays(parseISO(trip.end_date), parseISO(trip.start_date)) + 1);
+}
 
 export default function DashboardPage() {
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -62,14 +144,6 @@ export default function DashboardPage() {
     } finally {
       setDeleteTripId(null);
     }
-  };
-
-  const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
   };
 
   const upcomingTrips = trips.filter(
@@ -179,7 +253,15 @@ export default function DashboardPage() {
       {/* Trip Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         <AnimatePresence mode="popLayout">
-          {trips.map((trip, index) => (
+          {trips.map((trip, index) => {
+            const timingStatus = getTripTimingStatus(trip);
+            const statusStyles: Record<TripTimingStatus, string> = {
+              Upcoming: 'bg-white/95 text-teal-800',
+              'In progress': 'bg-emerald-500 text-white',
+              Completed: 'bg-slate-900/75 text-white',
+            };
+            const durationDays = getTripDurationDays(trip);
+            return (
             <motion.div
               key={trip.id}
               layout
@@ -191,15 +273,11 @@ export default function DashboardPage() {
             >
               {/* Thumbnail */}
               <div className="relative h-48 overflow-hidden">
-                <img
-                  src={
-                    trip.thumbnail ||
-                    `https://images.unsplash.com/photo-1488646953014-85cb44e25828?w=800&q=80`
-                  }
-                  alt={trip.destination}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                />
+                <TripDestinationImage destination={trip.destination} thumbnail={trip.thumbnail} />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" />
+                <span className={`absolute left-3 top-3 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${statusStyles[timingStatus]}`}>
+                  {timingStatus}
+                </span>
                 <div className="absolute bottom-3 left-3 right-3">
                   <h3 className="text-lg font-bold text-white flex items-center gap-2">
                     <MapPin className="h-4 w-4 text-teal-400" />
@@ -220,10 +298,13 @@ export default function DashboardPage() {
 
               {/* Content */}
               <div className="p-5">
-                <div className="flex items-center gap-4 text-sm text-slate-600 mb-4">
+                <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-slate-600">
                   <span className="flex items-center gap-1.5">
                     <Calendar className="h-4 w-4 text-teal-500" />
-                    {formatDate(trip.start_date)}
+                    {formatTripDateRange(trip)}
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    {durationDays} {durationDays === 1 ? 'day' : 'days'}
                   </span>
                   <span className="flex items-center gap-1.5">
                     <Users className="h-4 w-4 text-cyan-500" />
@@ -234,8 +315,14 @@ export default function DashboardPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-sm text-slate-700">
                     <DollarSign className="h-4 w-4 text-emerald-500" />
-                    <span className="font-semibold">₹{trip.budget}</span>
-                    <span className="text-slate-400">budget</span>
+                    <span className="font-semibold">
+                      {new Intl.NumberFormat('en-IN', {
+                        style: 'currency',
+                        currency: 'INR',
+                        maximumFractionDigits: 0,
+                      }).format(trip.budget)}
+                    </span>
+                    <span className="text-slate-400">total budget</span>
                   </div>
                   <Link
                     to={`/trip/${trip.id}`}
@@ -264,7 +351,8 @@ export default function DashboardPage() {
                 </div>
               </div>
             </motion.div>
-          ))}
+            );
+          })}
         </AnimatePresence>
       </div>
 

@@ -136,6 +136,24 @@ export interface SharedExpense {
   created_at: string;
 }
 
+export interface ActivitySuggestion {
+  id: number;
+  trip_id: number;
+  itinerary_day_id: number;
+  suggested_by_user_id: number;
+  suggested_by_email: string;
+  activity_title: string;
+  description: string;
+  estimated_cost: number;
+  activity_type: string;
+  reason_for_suggestion?: string | null;
+  created_at: string;
+  vote_count: number;
+  support_votes: number;
+  skip_votes: number;
+  user_vote: number | null;
+}
+
 export interface CollaborationInviteRequest {
   email: string;
   role: 'viewer' | 'editor';
@@ -150,6 +168,14 @@ export interface CollaborationExpenseRequest {
 export interface CollaborationCommentRequest {
   message: string;
   itinerary_day_id?: number;
+}
+
+export interface ActivitySuggestionRequest {
+  activity_title: string;
+  description: string;
+  estimated_cost: number;
+  activity_type: string;
+  itinerary_day_id: number;
 }
 
 export type PackingCategory =

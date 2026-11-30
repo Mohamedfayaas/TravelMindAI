@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { realtimeAPI, tripsAPI } from '@/services/api';
+import { useTripStream } from '@/hooks/use-trip-stream';
 import type { TripFormData } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,6 +11,7 @@ import { Slider } from '@/components/ui/slider';
 import WeatherCard from '@/components/realtime/WeatherCard';
 import AQICard from '@/components/realtime/AQICard';
 import ForecastCard from '@/components/realtime/ForecastCard';
+import InteractiveMapPanel from '@/components/realtime/InteractiveMapPanel';
 import {
   Compass,
   MapPin,
@@ -28,6 +30,8 @@ import {
   TreePine,
   X,
   Check,
+  Shuffle,
+  Loader2,
 } from 'lucide-react';
 import { VoiceControl } from '@/components/VoiceControl';
 import toast from 'react-hot-toast';
@@ -40,6 +44,13 @@ const interests = [
   { id: 'Nightlife', label: 'Nightlife', icon: Moon },
   { id: 'Nature', label: 'Nature', icon: TreePine },
   { id: 'Shopping', label: 'Shopping', icon: ShoppingBag },
+];
+
+const travelVibes = [
+  { label: 'Foodie escape', interests: ['Food', 'Culture'] },
+  { label: 'Wild adventure', interests: ['Adventure', 'Nature'] },
+  { label: 'Slow & serene', interests: ['Relaxation', 'Nature'] },
+  { label: 'Culture seeker', interests: ['Culture', 'Food', 'Shopping'] },
 ];
 
 export default function TripPlannerPage() {
@@ -58,8 +69,32 @@ export default function TripPlannerPage() {
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [locationSuggestions, setLocationSuggestions] = useState<any[]>([]);
   const [isSearchingLocations, setIsSearchingLocations] = useState(false);
-  const [selectedLocation, setSelectedLocation] = useState<{ lat: number; lon: number; name: string } | null>(null);
+  const [selectedLocation, setSelectedLocation] = useState<{ lat: number; lon: number; name?: string } | null>(null);
   const [realtimeData, setRealtimeData] = useState<{ weather: any; aqi: any; forecast: any } | null>(null);
+  const [isSurprising, setIsSurprising] = useState(false);
+  const [surpriseReason, setSurpriseReason] = useState('');
+  const {
+    days: streamedDays,
+    status: streamStatus,
+    startGeneration: startStreamGeneration,
+  } = useTripStream();
+
+  useEffect(() => {
+    if (streamStatus.isComplete && streamStatus.tripId) {
+      if (streamStatus.fallbackNotice) {
+        toast(streamStatus.fallbackNotice);
+      } else {
+        toast.success('Your itinerary is ready!');
+      }
+      navigate(`/trip/${streamStatus.tripId}`);
+    }
+
+    if (streamStatus.isError) {
+      setIsGenerating(false);
+      setGenerationError(streamStatus.errorMessage || 'Failed to generate itinerary. Please try again.');
+      toast.error('Generation failed');
+    }
+  }, [navigate, streamStatus.isComplete, streamStatus.isError, streamStatus.errorMessage, streamStatus.fallbackNotice, streamStatus.tripId]);
 
   useEffect(() => {
     const query = formData.destination.trim();
@@ -95,8 +130,9 @@ export default function TripPlannerPage() {
     return () => window.clearTimeout(timer);
   }, [formData.destination, selectedLocation]);
 
-  const selectLocation = async (location: { lat: number; lon: number; name: string }) => {
-    setFormData((prev) => ({ ...prev, destination: location.name }));
+  const selectLocation = async (location: { lat: number; lon: number; name?: string }) => {
+    const destination = location.name || `${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}`;
+    setFormData((prev) => ({ ...prev, destination }));
     setSelectedLocation(location);
     setLocationSuggestions([]);
     setRealtimeData(null);
@@ -142,6 +178,34 @@ export default function TripPlannerPage() {
     }
   };
 
+  const applyTravelVibe = (vibeInterests: string[]) => {
+    setFormData((prev) => ({ ...prev, interests: vibeInterests }));
+    setErrors((prev) => ({ ...prev, interests: undefined }));
+  };
+
+  const handleSurpriseDestination = async () => {
+    setIsSurprising(true);
+    setSurpriseReason('');
+    try {
+      const suggestion = await tripsAPI.surpriseDestination({
+        budget: formData.budget,
+        start_date: formData.start_date || undefined,
+        end_date: formData.end_date || undefined,
+        interests: formData.interests,
+      });
+      setFormData((prev) => ({ ...prev, destination: suggestion.destination }));
+      setSelectedLocation(null);
+      setRealtimeData(null);
+      setSurpriseReason(suggestion.reason || 'Picked to match your travel style.');
+      setErrors((prev) => ({ ...prev, destination: undefined }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not find a destination right now.';
+      toast.error(message);
+    } finally {
+      setIsSurprising(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setGenerationError(null);
@@ -149,9 +213,7 @@ export default function TripPlannerPage() {
 
     setIsGenerating(true);
     try {
-      const trip = await tripsAPI.generateTrip(formData);
-      toast.success('Your itinerary is ready!');
-      navigate(`/trip/${trip.id}`);
+      await startStreamGeneration(formData);
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error
@@ -159,8 +221,6 @@ export default function TripPlannerPage() {
           : 'Failed to generate itinerary. Please try again.';
       setGenerationError(errorMessage || 'Failed to generate itinerary. Please try again.');
       toast.error('Generation failed');
-    } finally {
-      setIsGenerating(false);
     }
   };
 
@@ -211,6 +271,11 @@ export default function TripPlannerPage() {
               {formData.destination}
             </span>{' '}
             adventure.
+            {streamStatus.daysGenerated > 0 && (
+              <span className="mt-2 block text-teal-700">
+                {streamStatus.daysGenerated} day{streamStatus.daysGenerated === 1 ? '' : 's'} generated
+              </span>
+            )}
           </p>
 
           {/* Progress Steps */}
@@ -240,6 +305,27 @@ export default function TripPlannerPage() {
               </motion.div>
             ))}
           </div>
+
+          {streamedDays.length > 0 && (
+            <div className="mt-6 grid gap-3 text-left sm:grid-cols-2">
+              {streamedDays.slice(-4).map((streamedDay) => (
+                <motion.div
+                  key={streamedDay.day_number}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="rounded-xl border border-teal-100 bg-white p-4 shadow-sm"
+                >
+                  <p className="text-sm font-semibold text-slate-900">
+                    Day {streamedDay.day_number}: {streamedDay.day.title}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {streamedDay.day.activities.length} activities
+                    {streamedDay.day.location?.name ? ` - ${streamedDay.day.location.name}` : ''}
+                  </p>
+                </motion.div>
+              ))}
+            </div>
+          )}
 
           <p className="text-xs text-slate-400 mt-6">
             This usually takes 5-15 seconds
@@ -311,9 +397,26 @@ export default function TripPlannerPage() {
       >
         {/* Destination */}
         <div className="space-y-2">
-          <Label htmlFor="destination" className="text-slate-700 font-semibold text-base">
-            Where do you want to go?
-          </Label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label htmlFor="destination" className="text-slate-700 font-semibold text-base">
+              Where do you want to go?
+            </Label>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleSurpriseDestination}
+              disabled={isSurprising}
+              className="rounded-full border-teal-200 text-teal-700 hover:bg-teal-50"
+            >
+              {isSurprising ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Shuffle className="mr-2 h-4 w-4" />
+              )}
+              Surprise me
+            </Button>
+          </div>
           <div className="relative">
             <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-teal-500" />
             <Input
@@ -364,6 +467,11 @@ export default function TripPlannerPage() {
           {errors.destination && (
             <p className="text-red-500 text-sm">{errors.destination}</p>
           )}
+          {surpriseReason && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              A little travel inspiration: {surpriseReason}
+            </p>
+          )}
           {realtimeData && selectedLocation && (
             <div className="space-y-3 rounded-2xl border border-teal-100 bg-teal-50/50 p-4">
               <div>
@@ -376,6 +484,12 @@ export default function TripPlannerPage() {
                 <ForecastCard data={realtimeData.forecast} />
               </div>
             </div>
+          )}
+          {selectedLocation && (
+            <InteractiveMapPanel
+              location={selectedLocation}
+              onLocationChange={selectLocation}
+            />
           )}
         </div>
 
@@ -516,6 +630,21 @@ export default function TripPlannerPage() {
         {/* Interests */}
         <div className="space-y-3">
           <Label className="text-slate-700 font-semibold">What are you interested in?</Label>
+          <div className="flex flex-wrap gap-2">
+            {travelVibes.map((vibe) => (
+              <Button
+                key={vibe.label}
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => applyTravelVibe(vibe.interests)}
+                className="rounded-full border-slate-200 bg-white text-slate-600 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-700"
+              >
+                <Sparkles className="mr-1.5 h-3.5 w-3.5 text-teal-500" />
+                {vibe.label}
+              </Button>
+            ))}
+          </div>
           {errors.interests && (
             <p className="text-red-500 text-sm">{errors.interests}</p>
           )}

@@ -22,13 +22,23 @@ from app.core.security import decode_access_token
 from app.services.streaming_service import StreamingItineraryService
 from app.services.cost_calculation_service import CostCalculationService
 from app.models.trip import Trip, TripStatus, ItineraryDay
+from app.models.collaboration import TripCollaborator
 from app.models.tracking import PromptVersion, TripGeneration
 from app.schemas.trip import TripCreate
 from app.db.base import AsyncSessionLocal
+from app.services.collaboration_manager import collaboration_manager
 from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _mark_trip_failed_if_generating(trip_id: int) -> None:
+    async with AsyncSessionLocal() as db:
+        trip = await db.get(Trip, trip_id)
+        if trip is not None and trip.status == TripStatus.generating:
+            trip.status = TripStatus.failed
+            await db.commit()
 
 
 async def get_authenticated_user_id(token: str):
@@ -69,6 +79,58 @@ async def _get_user_preferences(db: AsyncSession, user_id: int) -> Optional[dict
         "preferred_pace": prefs.preferred_pace.value if prefs.preferred_pace else None,
         "dietary_restrictions": json.loads(prefs.dietary_restrictions) if prefs.dietary_restrictions else [],
     }
+
+
+@router.websocket("/trips/{trip_id}/collaboration")
+async def collaboration_events(
+    websocket: WebSocket,
+    trip_id: int,
+    token: str = Query(...),
+):
+    await websocket.accept()
+
+    try:
+        user_id = await get_authenticated_user_id(token)
+    except ValueError as exc:
+        await websocket.send_json({"type": "error", "error": str(exc)})
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(Trip).where(Trip.id == trip_id))
+        trip = result.scalar_one_or_none()
+        authorized = trip is not None and trip.user_id == user_id
+        if trip is not None and not authorized:
+            collaborator_result = await db.execute(
+                select(TripCollaborator).where(
+                    TripCollaborator.trip_id == trip_id,
+                    TripCollaborator.user_id == user_id,
+                    TripCollaborator.is_active == True,
+                )
+            )
+            authorized = collaborator_result.scalar_one_or_none() is not None
+
+    if not authorized:
+        await websocket.send_json({"type": "error", "error": "Not authorized for this trip"})
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    online = await collaboration_manager.connect(trip_id, websocket)
+    await websocket.send_json({"type": "connected", "online": online})
+    await collaboration_manager.broadcast(
+        trip_id,
+        {"type": "presence.updated", "online": online},
+    )
+
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        online = await collaboration_manager.disconnect(trip_id, websocket)
+        await collaboration_manager.broadcast(
+            trip_id,
+            {"type": "presence.updated", "online": online},
+        )
 
 
 @router.websocket("/trips/generate-stream")
@@ -112,6 +174,7 @@ async def generate_trip_stream(
     }
     """
     await websocket.accept()
+    generating_trip_id: int | None = None
     
     try:
         # Authenticate
@@ -181,6 +244,9 @@ async def generate_trip_stream(
             db.add(trip)
             await db.flush()
             trip_id = trip.id
+            generating_trip_id = trip_id
+            # Release SQLite's write lock before waiting on the external AI provider.
+            await db.commit()
             
             # Stream generation
             streaming_service = StreamingItineraryService()
@@ -188,6 +254,7 @@ async def generate_trip_stream(
             total_tokens_used = None
             input_tokens = None
             output_tokens = None
+            used_fallback = False
             
             async for message in streaming_service.stream_itinerary_generation(
                 destination=destination,
@@ -198,17 +265,17 @@ async def generate_trip_stream(
                 travelers=travelers,
                 preferences=preferences,
             ):
-                # Send to client
-                await websocket.send_json(message)
-                
-                # Collect data for saving
+                # Stream days immediately; defer the completion message until the trip is saved.
                 if message["type"] == "day":
                     all_days.append(message["day"])
+                    await websocket.send_json(message)
                 elif message["type"] == "complete":
                     total_tokens_used = message.get("tokens_used")
                     input_tokens = message.get("input_tokens")
                     output_tokens = message.get("output_tokens")
+                    used_fallback = message.get("fallback", False)
                 elif message["type"] == "error":
+                    await websocket.send_json(message)
                     # Mark trip as failed
                     trip.status = TripStatus.failed
                     await db.commit()
@@ -216,6 +283,7 @@ async def generate_trip_stream(
             
             # Save itinerary days
             for day_data in all_days:
+                day_location = day_data.get("location") or {}
                 day = ItineraryDay(
                     trip_id=trip_id,
                     day_number=day_data["day"],
@@ -223,9 +291,9 @@ async def generate_trip_stream(
                     activities=day_data.get("activities", []),
                     estimated_cost=day_data.get("estimated_cost", 0),
                     meal_suggestions=day_data.get("meals", {}),
-                    location_lat=day_data.get("location", {}).get("lat"),
-                    location_lng=day_data.get("location", {}).get("lng"),
-                    location_name=day_data.get("location", {}).get("name"),
+                    location_lat=day_location.get("lat"),
+                    location_lng=day_location.get("lng"),
+                    location_name=day_location.get("name"),
                 )
                 db.add(day)
             
@@ -246,7 +314,7 @@ async def generate_trip_stream(
             trip_generation = TripGeneration(
                 trip_id=trip_id,
                 prompt_version_id=active_prompt_version.id if active_prompt_version else None,
-                model_used=streaming_service.model,
+                model_used="local-fallback" if used_fallback else streaming_service.model,
                 tokens_used=total_tokens_used,
                 cost_usd=cost_usd,
             )
@@ -254,11 +322,26 @@ async def generate_trip_stream(
             
             await db.commit()
             logger.info(f"Trip {trip_id} generation complete: {len(all_days)} days, ${cost_usd:.4f}")
+            await websocket.send_json({
+                "type": "complete",
+                "summary": f"Generated {len(all_days)} days",
+                "tokens_used": total_tokens_used,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "trip_id": trip_id,
+            })
         
     except WebSocketDisconnect:
         logger.info(f"WebSocket disconnected: user_id={user_id}")
+        if generating_trip_id is not None:
+            await _mark_trip_failed_if_generating(generating_trip_id)
     except Exception as e:
         logger.error(f"WebSocket error: {e}", exc_info=True)
+        if generating_trip_id is not None:
+            try:
+                await _mark_trip_failed_if_generating(generating_trip_id)
+            except Exception:
+                logger.exception("Could not mark interrupted trip generation as failed")
         try:
             await websocket.send_json({
                 "type": "error",
@@ -266,4 +349,4 @@ async def generate_trip_stream(
             })
         except Exception:
             pass
-        await websocket.close(code=status.WS_1011_SERVER_ERROR)
+        await websocket.close(code=status.WS_1011_INTERNAL_ERROR)

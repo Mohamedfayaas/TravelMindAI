@@ -1,6 +1,8 @@
 """Budget optimization heuristics for travel trip analysis."""
 from __future__ import annotations
 
+from datetime import date
+import math
 from typing import Any
 
 from app.models.trip import ItineraryDay, Trip
@@ -13,33 +15,28 @@ class BudgetOptimizerService:
         """Return a structured budget summary and optimization suggestions."""
         days = [day for day in (itinerary_days or []) if day is not None]
         budget_limit = self._normalize_budget(getattr(trip, "budget", None))
-        projected_total = self._sum_projected_cost(days)
+        day_count = len(days) or self._trip_day_count(trip)
+        daily_prediction = self._estimate_daily_spending(
+            trip=trip,
+            days=days,
+            day_count=day_count,
+            budget_limit=budget_limit,
+        )
+        projected_total = sum(day["predicted_cost"] for day in daily_prediction)
 
         if budget_limit <= 0:
-            return self._build_unset_budget_response(trip.id)
-
-        if not days:
-            projected_total = max(0, min(budget_limit, budget_limit // max(1, 3)))
+            return self._build_unset_budget_response(
+                trip_id=trip.id,
+                destination=getattr(trip, "destination", "your destination"),
+                travelers=self._normalize_travelers(getattr(trip, "travelers", 1)),
+                projected_total=projected_total,
+                daily_prediction=daily_prediction,
+            )
 
         remaining_budget = max(0, budget_limit - projected_total)
         savings_potential = max(0, projected_total - budget_limit)
         budget_score = self._calculate_budget_score(projected_total, budget_limit)
         budget_status = self._get_budget_status(projected_total, budget_limit)
-
-        daily_prediction = [
-            {
-                "day_number": day.day_number,
-                "predicted_cost": max(self._normalize_cost(getattr(day, "estimated_cost", 0)), 0),
-                "status": self._get_day_status(self._normalize_cost(getattr(day, "estimated_cost", 0)), budget_limit, len(days) or 1),
-            }
-            for day in days
-        ] or [
-            {
-                "day_number": 1,
-                "predicted_cost": max(0, min(budget_limit // max(1, 3), budget_limit)),
-                "status": "Balanced",
-            }
-        ]
 
         cheaper_alternatives = [
             {
@@ -75,9 +72,17 @@ class BudgetOptimizerService:
             },
         ]
 
+        budget_comparison = (
+            f"approximately ₹{savings_potential} over budget"
+            if savings_potential
+            else f"approximately ₹{remaining_budget} under budget"
+        )
         summary = (
-            f"The projected itinerary spend is ₹{projected_total} against a ₹{budget_limit} budget. "
-            f"{budget_status.lower()} with a {budget_score}/100 budget score."
+            f"Estimated group spending for {day_count} day(s) in {getattr(trip, 'destination', 'your destination')} "
+            f"is ₹{projected_total} (about ₹{round(projected_total / day_count):,} per day for "
+            f"{self._normalize_travelers(getattr(trip, 'travelers', 1))} traveler(s)), against a ₹{budget_limit} budget. "
+            f"The estimate includes a basic stay, three meals, local transport, and listed paid activities; "
+            f"it is a planning estimate, not a live quote. It is {budget_comparison}."
         )
 
         return {
@@ -94,23 +99,24 @@ class BudgetOptimizerService:
             "summary": summary,
         }
 
-    def _build_unset_budget_response(self, trip_id: int) -> dict[str, Any]:
-        """Return a safe fallback response when the trip budget is missing or zero."""
+    def _build_unset_budget_response(
+        self,
+        trip_id: int,
+        destination: str,
+        travelers: int,
+        projected_total: int,
+        daily_prediction: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Return estimated costs even when the trip budget has not been set."""
         return {
             "trip_id": trip_id,
             "budget_limit": 0,
-            "projected_total_cost": 0,
+            "projected_total_cost": projected_total,
             "estimated_remaining_budget": 0,
             "budget_score": 0,
             "budget_status": "Budget Not Set",
             "savings_potential": 0,
-            "daily_spending_prediction": [
-                {
-                    "day_number": 1,
-                    "predicted_cost": 0,
-                    "status": "Balanced",
-                }
-            ],
+            "daily_spending_prediction": daily_prediction,
             "cheaper_alternatives": [
                 {
                     "title": "Define a realistic travel budget",
@@ -126,12 +132,101 @@ class BudgetOptimizerService:
                     "estimated_savings": 0,
                 }
             ],
-            "summary": "Set a realistic budget to unlock detailed AI budget recommendations.",
+            "summary": (
+                f"Estimated group spending for {destination} is about ₹{projected_total:,} for "
+                f"{travelers} traveler(s), including a basic stay, three meals, local transport, "
+                "and listed paid activities. This is a planning estimate, not a live quote. "
+                "Set a budget to compare it with your plan."
+            ),
         }
 
-    def _sum_projected_cost(self, days: list[ItineraryDay]) -> int:
-        """Sum projected day costs while ignoring invalid values."""
-        return sum(self._normalize_cost(getattr(day, "estimated_cost", 0)) for day in days)
+    def _estimate_daily_spending(
+        self,
+        trip: Trip,
+        days: list[ItineraryDay],
+        day_count: int,
+        budget_limit: int,
+    ) -> list[dict[str, Any]]:
+        travelers = self._normalize_travelers(getattr(trip, "travelers", 1))
+        room_count = math.ceil(travelers / 2)
+        destination = str(getattr(trip, "destination", "") or "")
+        is_india_trip = self._is_india_destination(destination)
+
+        if is_india_trip:
+            room_rate, meal_rate, transport_rate = 1500, 600, 400 + max(0, travelers - 1) * 100
+        else:
+            room_rate, meal_rate, transport_rate = 7000, 2500, 1200 + max(0, travelers - 1) * 600
+
+        base_accommodation = room_rate * room_count
+        base_food = meal_rate * travelers
+        base_essentials = base_accommodation + base_food + transport_rate
+        daily_budget = budget_limit / max(1, day_count) if budget_limit else 0
+        spend_tier = max(1.0, min(3.0, daily_budget / max(1, base_essentials)))
+        accommodation_cost = self._round_up_to_hundreds(base_accommodation * spend_tier)
+        food_cost = self._round_up_to_hundreds(base_food * spend_tier)
+        transport_cost = self._round_up_to_hundreds(transport_rate * spend_tier)
+
+        predictions = []
+        prediction_days = days or [None] * day_count
+        for index, day in enumerate(prediction_days, start=1):
+            activity_cost = self._activity_cost(day)
+            predicted_cost = accommodation_cost + food_cost + transport_cost + activity_cost
+            day_number = self._normalize_cost(getattr(day, "day_number", index)) if day else index
+            predictions.append({
+                "day_number": day_number or index,
+                "predicted_cost": predicted_cost,
+                "accommodation_cost": accommodation_cost,
+                "food_cost": food_cost,
+                "transport_cost": transport_cost,
+                "activity_cost": activity_cost,
+                "status": (
+                    self._get_day_status(predicted_cost, budget_limit, day_count)
+                    if budget_limit > 0 else "Budget Not Set"
+                ),
+            })
+        return predictions
+
+    def _activity_cost(self, day: ItineraryDay | None) -> int:
+        if day is None:
+            return 0
+
+        activities = getattr(day, "activities", None)
+        if isinstance(activities, list) and activities:
+            activity_total = sum(
+                self._normalize_cost(activity.get("cost", 0))
+                for activity in activities
+                if isinstance(activity, dict)
+                and str(activity.get("type", "")).lower() not in {"food", "transit"}
+            )
+        else:
+            activity_total = self._normalize_cost(getattr(day, "estimated_cost", 0))
+        return self._round_up_to_hundreds(activity_total)
+
+    def _normalize_travelers(self, value: Any) -> int:
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError):
+            return 1
+
+    def _is_india_destination(self, destination: str) -> bool:
+        india_markers = (
+            "india", "tamil nadu", "madurai", "coimbatore", "sivakasi", "chennai",
+            "mumbai", "delhi", "bengaluru", "bangalore", "hyderabad", "kolkata",
+            "jaipur", "goa", "kochi", "kerala", "ooty", "mysore", "pune",
+        )
+        normalized = destination.casefold()
+        return any(marker in normalized for marker in india_markers)
+
+    def _trip_day_count(self, trip: Trip) -> int:
+        start_date = getattr(trip, "start_date", None)
+        end_date = getattr(trip, "end_date", None)
+        if isinstance(start_date, date) and isinstance(end_date, date):
+            return max(1, (end_date - start_date).days + 1)
+        return 1
+
+    def _round_up_to_hundreds(self, amount: float) -> int:
+        """Round estimated travel costs up to a practical INR amount."""
+        return int(math.ceil(amount / 100) * 100) if amount > 0 else 0
 
     def _normalize_budget(self, value: Any) -> int:
         """Normalize a budget value to a non-negative integer."""

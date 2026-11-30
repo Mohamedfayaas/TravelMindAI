@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
-import { Plane, Mail, Lock, ArrowRight } from 'lucide-react';
+import { TravelLogoMark } from '@/components/TravelLogoMark';
+import { Mail, Lock, ArrowRight } from 'lucide-react';
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -51,9 +52,7 @@ export default function LoginPage() {
         {/* Logo */}
         <div className="flex justify-center mb-8">
           <Link to="/" className="flex items-center gap-2 group">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-500 to-cyan-600 shadow-lg shadow-teal-500/30 group-hover:shadow-teal-500/50 transition-shadow">
-              <Plane className="h-6 w-6 text-white" />
-            </div>
+            <TravelLogoMark className="h-12 w-12 rounded-2xl transition-transform group-hover:-rotate-6" />
             <span className="text-2xl font-bold bg-gradient-to-r from-teal-600 to-cyan-600 bg-clip-text text-transparent">
               TravelMind
             </span>

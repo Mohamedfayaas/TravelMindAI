@@ -20,8 +20,10 @@ export interface StreamingStatus {
   isComplete: boolean;
   isError: boolean;
   errorMessage: string | null;
+  fallbackNotice: string | null;
   daysGenerated: number;
   totalTokensUsed: number | null;
+  tripId: number | null;
 }
 
 export interface UseTripStreamReturn {
@@ -69,13 +71,17 @@ export function useTripStream(): UseTripStreamReturn {
     isComplete: false,
     isError: false,
     errorMessage: null,
+    fallbackNotice: null,
     daysGenerated: 0,
     totalTokensUsed: null,
+    tripId: null,
   });
 
   const wsRef = useRef<WebSocket | null>(null);
+  const terminalRef = useRef(false);
 
   const reset = useCallback(() => {
+    terminalRef.current = false;
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -87,8 +93,10 @@ export function useTripStream(): UseTripStreamReturn {
       isComplete: false,
       isError: false,
       errorMessage: null,
+      fallbackNotice: null,
       daysGenerated: 0,
       totalTokensUsed: null,
+      tripId: null,
     });
   }, []);
 
@@ -106,10 +114,11 @@ export function useTripStream(): UseTripStreamReturn {
       }
 
       // Construct WebSocket URL
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${window.location.host}/api/ws/trips/generate-stream?token=${encodeURIComponent(
-        token
-      )}`;
+      const apiUrl =
+        import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api";
+      const wsProtocol = apiUrl.startsWith("https") ? "wss:" : "ws:";
+      const apiOrigin = apiUrl.replace(/^https?:/, "").replace(/\/api\/?$/, "");
+      const wsUrl = `${wsProtocol}${apiOrigin}/api/trips/generate-stream?token=${encodeURIComponent(token)}`;
 
       setStatus((prev) => ({
         ...prev,
@@ -146,17 +155,21 @@ export function useTripStream(): UseTripStreamReturn {
               }));
             } else if (message.type === "complete") {
               // Generation complete
+              terminalRef.current = true;
               console.log("Generation complete", message);
               setStatus((prev) => ({
                 ...prev,
                 isStreaming: false,
                 isComplete: true,
                 totalTokensUsed: message.tokens_used,
+                tripId: typeof message.trip_id === "number" ? message.trip_id : null,
+                fallbackNotice: message.fallback ? message.fallback_notice : null,
               }));
               ws.close();
               wsRef.current = null;
             } else if (message.type === "error") {
               // Error occurred
+              terminalRef.current = true;
               console.error("Generation error", message.error);
               setStatus((prev) => ({
                 ...prev,
@@ -192,7 +205,7 @@ export function useTripStream(): UseTripStreamReturn {
 
         ws.onclose = () => {
           console.log("WebSocket closed");
-          if (!status.isComplete && !status.isError) {
+          if (!terminalRef.current) {
             setStatus((prev) => ({
               ...prev,
               isStreaming: false,

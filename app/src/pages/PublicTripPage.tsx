@@ -240,7 +240,7 @@ export function PublicTripPage() {
                 </div>
 
                 <div className="text-sm font-medium">
-                  Estimated: ₹{day.estimated_cost}
+                  Activity fees: ₹{day.estimated_cost.toLocaleString('en-IN')}
                 </div>
               </CardContent>
             </Card>

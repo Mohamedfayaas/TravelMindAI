@@ -71,12 +71,20 @@ async def test_collaboration_flow_allows_comment_and_expense(auth_client: AsyncC
     assert comment_resp.status_code == 201, comment_resp.text
     assert comment_resp.json()["message"] == "Need museum reservations"
 
+    invalid_expense_resp = await auth_client.post(
+        f"/api/trips/{trip_id}/expenses",
+        json={"description": "Unrelated user", "amount": 30, "split_with": [999999]},
+    )
+    assert invalid_expense_resp.status_code == 400
+
     expense_resp = await auth_client.post(
         f"/api/trips/{trip_id}/expenses",
         json={"description": "Metro cards", "amount": 30, "split_with": []},
     )
     assert expense_resp.status_code == 201, expense_resp.text
     assert expense_resp.json()["description"] == "Metro cards"
+    assert expense_resp.json()["per_person_share"] == 30
+    assert expense_resp.json()["split_with"] == []
 
     comments_resp = await auth_client.get(f"/api/trips/{trip_id}/comments")
     assert comments_resp.status_code == 200, comments_resp.text

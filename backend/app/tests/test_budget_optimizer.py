@@ -1,7 +1,48 @@
+from datetime import date
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
+
+from app.services.budget_optimizer_service import BudgetOptimizerService
+
+
+def test_daily_spend_prediction_includes_realistic_group_costs_for_every_day():
+    trip = SimpleNamespace(
+        id=1,
+        destination="Madurai, Tamil Nadu, India",
+        travelers=2,
+        budget=9400,
+        start_date=date(2026, 12, 1),
+        end_date=date(2026, 12, 21),
+    )
+    activities = [
+        {"type": "sightseeing", "cost": 55},
+        {"type": "food", "cost": 74},
+        {"type": "relaxation", "cost": 89},
+    ]
+    days = [
+        SimpleNamespace(day_number=day_number, estimated_cost=218, activities=activities)
+        for day_number in range(1, 22)
+    ]
+
+    analysis = BudgetOptimizerService().analyze_trip_budget(trip, days)
+    predictions = analysis["daily_spending_prediction"]
+
+    assert len(predictions) == 21
+    assert predictions[0] == {
+        "day_number": 1,
+        "predicted_cost": 3400,
+        "accommodation_cost": 1500,
+        "food_cost": 1200,
+        "transport_cost": 500,
+        "activity_cost": 200,
+        "status": "High",
+    }
+    assert analysis["projected_total_cost"] == 71400
+    assert analysis["budget_status"] == "Over Budget"
+    assert analysis["savings_potential"] == 62000
 
 
 @pytest.mark.asyncio

@@ -1,11 +1,18 @@
-from datetime import date
+from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict
 from typing import List, Dict
 
 
 class BookingLinksOut(BaseModel):
-    skyscanner: str
-    booking: str
+    destination: str
+    start_date: date
+    end_date: date
+    travelers: int
+    flights: str
+    trains: str
+    buses: str
+    hotels: str
+    sightseeing: str
 
 
 class LocalEvent(BaseModel):
@@ -17,6 +24,55 @@ class LocalEvent(BaseModel):
 
 class LocalEventsOut(BaseModel):
     events: List[LocalEvent]
+
+
+class LocalActivity(BaseModel):
+    id: str
+    name: str
+    category: str
+    lat: float | None = None
+    lon: float | None = None
+    distance_meters: int
+    opening_hours: str | None = None
+    fee: str | None = None
+    charge: str | None = None
+    checked_at: datetime | None = None
+    website: str | None = None
+    map_url: str
+    source: str
+    klook_url: str
+
+
+class LocalActivitiesOut(BaseModel):
+    activities: List[LocalActivity]
+
+
+class RouteStopOut(BaseModel):
+    name: str
+    lat: float
+    lon: float
+
+
+class RouteLegOut(BaseModel):
+    origin: str
+    destination: str
+    distance_meters: float
+    duration_seconds: float
+
+
+class DayRouteEstimateOut(BaseModel):
+    day_number: int
+    distance_meters: float
+    duration_seconds: float
+    stops: List[RouteStopOut]
+    legs: List[RouteLegOut]
+    google_maps_url: str
+
+
+class RouteEstimatesOut(BaseModel):
+    source: str = "OSRM"
+    includes_live_traffic: bool = False
+    days: List[DayRouteEstimateOut]
 
 
 class EmergencyInfoOut(BaseModel):

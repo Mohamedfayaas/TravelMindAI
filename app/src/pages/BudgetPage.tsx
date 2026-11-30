@@ -8,7 +8,7 @@ export default function BudgetPage() {
   return (
     <div className="mx-auto max-w-4xl px-6 py-10">
       <h1 className="text-2xl font-semibold">Budget Optimizer</h1>
-      <p className="text-sm text-slate-500">AI-powered budget analysis and recommendations</p>
+      <p className="text-sm text-slate-500">Destination-based estimates for accommodation, meals, local travel, and activities</p>
       <div className="mt-6">
         <BudgetOptimizerCard tripId={tripId} />
       </div>
