@@ -7,13 +7,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import { TravelLogoMark } from '@/components/TravelLogoMark';
-import { Mail, Lock, ArrowRight } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react';
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -101,14 +102,22 @@ export default function LoginPage() {
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <Input
                   id="password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   placeholder="Enter your password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`pl-10 h-12 rounded-xl border-slate-200 focus:border-teal-500 focus:ring-teal-500/20 ${
+                  className={`pl-10 pr-10 h-12 rounded-xl border-slate-200 focus:border-teal-500 focus:ring-teal-500/20 ${
                     errors.password ? 'border-red-300 focus:border-red-500' : ''
                   }`}
                 />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((shown) => !shown)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
               {errors.password && (
                 <p className="text-red-500 text-sm">{errors.password}</p>
@@ -133,6 +142,15 @@ export default function LoginPage() {
               )}
             </Button>
           </form>
+
+          <div className="mt-4 flex justify-between text-sm">
+            <Link to="/forgot-password" className="text-teal-600 hover:text-teal-700 font-medium">
+              Forgot password?
+            </Link>
+            <Link to="/verify-email" className="text-teal-600 hover:text-teal-700 font-medium">
+              Verify email
+            </Link>
+          </div>
 
           <div className="mt-6 text-center">
             <p className="text-slate-600">

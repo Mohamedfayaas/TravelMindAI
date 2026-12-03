@@ -45,6 +45,7 @@ class DailySpendingPredictionOut(BaseModel):
 
 class BudgetAnalysisOut(BaseModel):
     trip_id: int
+    currency_code: str = "INR"
     budget_limit: int
     projected_total_cost: int
     estimated_remaining_budget: int

@@ -49,6 +49,10 @@ async def get_preferences(
         "dietary_restrictions": json.loads(prefs.dietary_restrictions) if prefs.dietary_restrictions else [],
         "travel_style": prefs.travel_style,
         "preferred_pace": prefs.preferred_pace,
+        "experience_preferences": json.loads(prefs.experience_preferences) if prefs.experience_preferences else [],
+        "accessibility_needs": json.loads(prefs.accessibility_needs) if prefs.accessibility_needs else [],
+        "preferred_transport": prefs.preferred_transport,
+        "sustainability_priority": prefs.sustainability_priority,
         "updated_at": prefs.updated_at,
     }
     return UserPreferencesOut.model_validate(data)
@@ -69,6 +73,14 @@ async def update_preferences(
         prefs.travel_style = data.travel_style
     if data.preferred_pace is not None:
         prefs.preferred_pace = data.preferred_pace
+    if data.experience_preferences is not None:
+        prefs.experience_preferences = json.dumps(data.experience_preferences)
+    if data.accessibility_needs is not None:
+        prefs.accessibility_needs = json.dumps(data.accessibility_needs)
+    if data.preferred_transport is not None:
+        prefs.preferred_transport = data.preferred_transport
+    if data.sustainability_priority is not None:
+        prefs.sustainability_priority = data.sustainability_priority
 
     await db.commit()
     await db.refresh(prefs)
@@ -80,6 +92,10 @@ async def update_preferences(
         "dietary_restrictions": json.loads(prefs.dietary_restrictions) if prefs.dietary_restrictions else [],
         "travel_style": prefs.travel_style,
         "preferred_pace": prefs.preferred_pace,
+        "experience_preferences": json.loads(prefs.experience_preferences) if prefs.experience_preferences else [],
+        "accessibility_needs": json.loads(prefs.accessibility_needs) if prefs.accessibility_needs else [],
+        "preferred_transport": prefs.preferred_transport,
+        "sustainability_priority": prefs.sustainability_priority,
         "updated_at": prefs.updated_at,
     }
     return UserPreferencesOut.model_validate(return_data)

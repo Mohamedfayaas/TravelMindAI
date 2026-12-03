@@ -130,7 +130,7 @@ body {
 <div class="header">
     <h1>{{ destination }}</h1>
     <div class="meta">
-        {{ date_range }} &bull; ₹{{ budget }} budget &bull; {{ travelers }} traveler(s)
+        {{ date_range }} &bull; {{ currency_code }} {{ budget }} budget &bull; {{ travelers }} traveler(s)
     </div>
 </div>
 
@@ -149,7 +149,7 @@ body {
         <div class="activity-title">{{ activity.title }}</div>
         <div class="activity-desc">{{ activity.description }}</div>
         <div class="activity-meta">
-            <span>₹{{ activity.cost }}</span>
+            <span>{{ currency_code }} {{ activity.cost }}</span>
             <span>{{ activity.duration }}</span>
             {% if activity.location %}<span>{{ activity.location.name }}</span>{% endif %}
         </div>
@@ -171,7 +171,7 @@ body {
     </div>
     {% endif %}
     
-    <div class="cost-badge">Day estimated cost: ₹{{ day.estimated_cost }}</div>
+    <div class="cost-badge">Day estimated cost: {{ currency_code }} {{ day.estimated_cost }}</div>
 </div>
 {% endfor %}
 
@@ -237,6 +237,7 @@ class PDFService:
         html_content = template.render(
             destination=trip.destination,
             date_range=date_range,
+            currency_code=trip.currency_code,
             budget=trip.budget,
             travelers=trip.travelers,
             days=days_data,
@@ -330,7 +331,7 @@ class PDFService:
             Paragraph(self._pdf_text(trip.destination), title_style),
             Paragraph(
                 f"{trip.start_date} to {trip.end_date} &nbsp;|&nbsp; "
-                f"Budget: INR {trip.budget:,} &nbsp;|&nbsp; {trip.travelers} travelers",
+                f"Budget: {trip.currency_code} {trip.budget:,} &nbsp;|&nbsp; {trip.travelers} travelers",
                 metadata_style,
             ),
             HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#14b8a6")),
@@ -346,7 +347,7 @@ class PDFService:
             )
             story.append(
                 Paragraph(
-                    f"Estimated day cost: INR {day.estimated_cost:,}",
+                    f"Estimated day cost: {trip.currency_code} {day.estimated_cost:,}",
                     metadata_style,
                 )
             )
@@ -360,7 +361,7 @@ class PDFService:
                     Paragraph(
                         f"<b>{self._pdf_text(act.time)} &nbsp; "
                         f"{self._pdf_text(act.title)}</b> &nbsp; "
-                        f"<font color='#0f766e'>INR {act.cost:,}</font><br/>"
+                        f"<font color='#0f766e'>{trip.currency_code} {act.cost:,}</font><br/>"
                         f"{self._pdf_text(act.description)}<br/>"
                         f"<font color='#64748b'>{self._pdf_text(act.duration)}{location}</font>",
                         activity_style,

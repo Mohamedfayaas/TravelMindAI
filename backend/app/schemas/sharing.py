@@ -27,6 +27,7 @@ class PublicTripView(BaseModel):
     start_date: str
     end_date: str
     budget: int
+    currency_code: str = "INR"
     interests: List[str]
     travelers: int
     itinerary_days: List[dict]  # Contains ItineraryDayOut dicts

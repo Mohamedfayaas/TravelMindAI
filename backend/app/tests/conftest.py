@@ -8,6 +8,7 @@ from typing import AsyncGenerator, Generator
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
+from urllib.parse import parse_qs, urlparse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Use test database
@@ -22,11 +23,26 @@ from app.db.base import Base, engine
 from app import models  # Ensure ORM models are imported and registered before metadata creation
 
 
-@pytest.fixture(scope="session")
+async def signup_verified(client: AsyncClient, email: str, password: str) -> str:
+    """Create and verify a test account, returning its access token."""
+    signup = await client.post("/api/auth/signup", json={"email": email, "password": password})
+    assert signup.status_code == 201, signup.text
+    action_url = signup.json()["debug_action_url"]
+    token = parse_qs(urlparse(action_url).query)["token"][0]
+    verified = await client.post("/api/auth/verify-email", json={"token": token})
+    assert verified.status_code == 200, verified.text
+    login = await client.post("/api/auth/login", json={"email": email, "password": password})
+    assert login.status_code == 200, login.text
+    return login.json()["access_token"]
+
+
+@pytest.fixture
 def event_loop() -> Generator[asyncio.AbstractEventLoop, None, None]:
-    """Create an event loop for the test session."""
+    """Create an event loop for each test."""
     loop = asyncio.get_event_loop_policy().new_event_loop()
+    asyncio.set_event_loop(loop)
     yield loop
+    asyncio.set_event_loop(None)
     loop.close()
 
 
@@ -52,12 +68,7 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
 @pytest_asyncio.fixture
 async def auth_client(client: AsyncClient) -> AsyncGenerator[AsyncClient, None]:
     """Create an authenticated HTTP test client."""
-    resp = await client.post("/api/auth/signup", json={
-        "email": "test@example.com",
-        "password": "testpass123",
-    })
-    assert resp.status_code == 201, f"Signup failed: {resp.text}"
-    token = resp.json()["access_token"]
+    token = await signup_verified(client, "test@example.com", "testpass123")
     client.headers["Authorization"] = f"Bearer {token}"
     yield client
 

@@ -1,9 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { differenceInCalendarDays, format, isAfter, isBefore, parseISO, startOfToday } from 'date-fns';
+import { differenceInCalendarDays, isAfter, isBefore, parseISO, startOfToday } from 'date-fns';
 import { tripsAPI } from '@/services/api';
-import { getDestinationImage, type DestinationImage } from '@/services/destination-images';
+import { formatDate } from '@/services/date-format';
+import { formatCurrency, getCurrencyCode } from '@/services/destination-currency';
+import {
+  getCuratedDestinationImage,
+  getDestinationImage,
+  type DestinationImage,
+} from '@/services/destination-images';
 import type { Trip } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -29,20 +36,19 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const fallbackDestinationImage: DestinationImage = {
-  url: 'https://images.unsplash.com/photo-1488646953014-85cb44e25828?w=800&q=80',
-  alt: 'Travel map and planning essentials',
-};
-
-function TripDestinationImage({ destination, thumbnail }: { destination: string; thumbnail?: string }) {
-  const [image, setImage] = useState(fallbackDestinationImage);
+function TripDestinationImage({ destination }: { destination: string }) {
+  const [image, setImage] = useState<DestinationImage | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     let isActive = true;
-    setImage(fallbackDestinationImage);
+    setImage(null);
+    setIsLoading(true);
 
-    if (thumbnail) {
-      setImage({ url: thumbnail, alt: `${destination} trip destination` });
+    const curatedImage = getCuratedDestinationImage(destination);
+    if (curatedImage) {
+      setImage(curatedImage);
+      setIsLoading(false);
       return () => {
         isActive = false;
       };
@@ -53,40 +59,81 @@ function TripDestinationImage({ destination, thumbnail }: { destination: string;
         if (isActive && destinationImage) setImage(destinationImage);
       })
       .catch(() => {
-        if (isActive) setImage(fallbackDestinationImage);
+        if (isActive) setImage(null);
+      })
+      .finally(() => {
+        if (isActive) setIsLoading(false);
       });
 
     return () => {
       isActive = false;
     };
-  }, [destination, thumbnail]);
+  }, [destination]);
 
   return (
     <>
-      <img
-        src={image.url}
-        alt={image.alt}
-        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-        onError={() => {
-          if (thumbnail && image.url === thumbnail) {
-            void getDestinationImage(destination)
-              .then((destinationImage) => setImage(destinationImage ?? fallbackDestinationImage))
-              .catch(() => setImage(fallbackDestinationImage));
-            return;
-          }
-          setImage(fallbackDestinationImage);
-        }}
-      />
-      {image.attributionUrl && (
-        <a
-          href={image.attributionUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="absolute bottom-2 right-2 z-10 rounded bg-black/55 px-1.5 py-1 text-[10px] text-white/90 hover:bg-black/75"
-          onClick={(event) => event.stopPropagation()}
+      {image ? (
+        <img
+          src={image.url}
+          alt={image.alt}
+          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+          onError={() => setImage(null)}
+        />
+      ) : (
+        <div
+          className="flex h-full w-full items-center justify-center bg-gradient-to-br from-teal-100 via-cyan-50 to-amber-50 px-5 text-center"
+          role="img"
+          aria-label={isLoading ? `Finding a photo for ${destination}` : `No destination photo found for ${destination}`}
         >
-          Wikimedia Commons
-        </a>
+          <div className="max-w-xs">
+            <MapPin className="mx-auto mb-2 h-7 w-7 text-teal-700" />
+            <p className="font-semibold text-slate-800">{destination}</p>
+            <p className="mt-1 text-xs text-slate-600">
+              {isLoading ? 'Finding a photo for this location…' : 'No matching location photo found.'}
+            </p>
+          </div>
+        </div>
+      )}
+      {image?.attributionUrl && (
+        <div className="absolute bottom-2 right-2 z-10 rounded bg-black/55 px-1.5 py-1 text-[10px] text-white/90">
+          {image.attributionText ? (
+            <>
+              <a
+                href={image.attributionUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:underline"
+                onClick={(event) => event.stopPropagation()}
+              >
+                Photo: {image.attributionText}
+              </a>
+              {image.licenseUrl && (
+                <>
+                  {' · '}
+                  <a
+                    href={image.licenseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(event) => event.stopPropagation()}
+                    className="underline"
+                  >
+                    {image.licenseText || 'License'}
+                  </a>
+                </>
+              )}
+            </>
+          ) : (
+            <a
+              href={image.attributionUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:underline"
+              onClick={(event) => event.stopPropagation()}
+            >
+              Wikimedia Commons
+            </a>
+          )}
+        </div>
       )}
     </>
   );
@@ -102,17 +149,50 @@ function getTripTimingStatus(trip: Trip): TripTimingStatus {
 }
 
 function formatTripDateRange(trip: Trip): string {
-  return `${format(parseISO(trip.start_date), 'MMM d')} – ${format(parseISO(trip.end_date), 'MMM d, yyyy')}`;
+  return `${formatDate(trip.start_date)} – ${formatDate(trip.end_date)}`;
 }
 
 function getTripDurationDays(trip: Trip): number {
   return Math.max(1, differenceInCalendarDays(parseISO(trip.end_date), parseISO(trip.start_date)) + 1);
 }
 
+function getTripDeleteErrorMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    if (!error.response) {
+      return 'Unable to reach the server. Check your connection and try again.';
+    }
+
+    if (error.response.status === 403) {
+      return "You don't have permission to delete this trip.";
+    }
+
+    if (error.response.status === 404) {
+      return 'This trip could not be found. Refresh the page and try again.';
+    }
+  }
+
+  return "We couldn't delete this trip right now. Please try again.";
+}
+
+type PendingTripDeletion = {
+  trip: Trip;
+  index: number;
+};
+
 export default function DashboardPage() {
   const [trips, setTrips] = useState<Trip[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [deleteTripId, setDeleteTripId] = useState<string | null>(null);
+  const [pendingDeletion, setPendingDeletion] = useState<PendingTripDeletion | null>(null);
+  const pendingDeletionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMounted = useRef(false);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let isActive = true;
@@ -133,17 +213,52 @@ export default function DashboardPage() {
     };
   }, []);
 
-  const handleDelete = async () => {
-    if (!deleteTripId) return;
-    try {
-      await tripsAPI.deleteTrip(deleteTripId);
-      setTrips((prev) => prev.filter((t) => t.id !== deleteTripId));
-      toast.success('Trip deleted');
-    } catch {
-      toast.error('Failed to delete trip');
-    } finally {
-      setDeleteTripId(null);
-    }
+  const restoreTrip = (pending: PendingTripDeletion) => {
+    setTrips((currentTrips) => {
+      if (currentTrips.some((trip) => trip.id === pending.trip.id)) return currentTrips;
+      const restoredTrips = [...currentTrips];
+      restoredTrips.splice(Math.min(pending.index, restoredTrips.length), 0, pending.trip);
+      return restoredTrips;
+    });
+  };
+
+  const handleUndoDelete = () => {
+    if (!pendingDeletion) return;
+    if (pendingDeletionTimer.current) clearTimeout(pendingDeletionTimer.current);
+    pendingDeletionTimer.current = null;
+    restoreTrip(pendingDeletion);
+    setPendingDeletion(null);
+    toast.success('Trip restored.');
+  };
+
+  const handleDelete = () => {
+    if (!deleteTripId || pendingDeletion) return;
+    const tripId = deleteTripId;
+    const trip = trips.find((candidate) => candidate.id === tripId);
+    if (!trip) return;
+
+    const pending = { trip, index: trips.findIndex((candidate) => candidate.id === tripId) };
+    setTrips((currentTrips) => currentTrips.filter((candidate) => candidate.id !== tripId));
+    setPendingDeletion(pending);
+    setDeleteTripId(null);
+    toast.success(`Trip to ${trip.destination} removed. You can undo this for 5 seconds.`);
+
+    pendingDeletionTimer.current = setTimeout(async () => {
+      pendingDeletionTimer.current = null;
+      try {
+        await tripsAPI.deleteTrip(tripId);
+        if (isMounted.current) {
+          setPendingDeletion(null);
+          toast.success(`Trip to ${trip.destination} deleted.`);
+        }
+      } catch (error) {
+        if (isMounted.current) {
+          restoreTrip(pending);
+          setPendingDeletion(null);
+        }
+        toast.error(getTripDeleteErrorMessage(error));
+      }
+    }, 5000);
   };
 
   const upcomingTrips = trips.filter(
@@ -177,7 +292,7 @@ export default function DashboardPage() {
     );
   }
 
-  if (trips.length === 0) {
+  if (trips.length === 0 && !pendingDeletion) {
     return (
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-16">
         <motion.div
@@ -273,7 +388,7 @@ export default function DashboardPage() {
             >
               {/* Thumbnail */}
               <div className="relative h-48 overflow-hidden">
-                <TripDestinationImage destination={trip.destination} thumbnail={trip.thumbnail} />
+                <TripDestinationImage destination={trip.destination} />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" />
                 <span className={`absolute left-3 top-3 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${statusStyles[timingStatus]}`}>
                   {timingStatus}
@@ -290,7 +405,8 @@ export default function DashboardPage() {
                   aria-label={`Delete trip to ${trip.destination}`}
                   title="Delete trip"
                   onClick={() => setDeleteTripId(trip.id)}
-                  className="absolute top-3 right-3 p-2 rounded-lg bg-white/20 backdrop-blur-sm text-white opacity-0 group-hover:opacity-100 hover:bg-red-500/80 transition-all duration-200"
+                  disabled={!!pendingDeletion}
+                  className="absolute top-3 right-3 p-2 rounded-lg bg-white/20 backdrop-blur-sm text-white opacity-100 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-red-500/80 transition-all duration-200"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -316,11 +432,7 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-1.5 text-sm text-slate-700">
                     <DollarSign className="h-4 w-4 text-emerald-500" />
                     <span className="font-semibold">
-                      {new Intl.NumberFormat('en-IN', {
-                        style: 'currency',
-                        currency: 'INR',
-                        maximumFractionDigits: 0,
-                      }).format(trip.budget)}
+                      {formatCurrency(trip.budget, trip.currency_code ?? getCurrencyCode(trip.destination))}
                     </span>
                     <span className="text-slate-400">total budget</span>
                   </div>
@@ -356,14 +468,34 @@ export default function DashboardPage() {
         </AnimatePresence>
       </div>
 
+      {pendingDeletion && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xl"
+        >
+          <p className="text-sm text-slate-700">
+            Trip to <span className="font-semibold">{pendingDeletion.trip.destination}</span> will be permanently deleted in 5 seconds.
+          </p>
+          <Button variant="outline" onClick={handleUndoDelete} className="shrink-0 rounded-lg">
+            Undo
+          </Button>
+        </div>
+      )}
+
       {/* Delete Confirmation Dialog */}
-      <Dialog open={!!deleteTripId} onOpenChange={() => setDeleteTripId(null)}>
+      <Dialog
+        open={!!deleteTripId}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTripId(null);
+        }}
+      >
         <DialogContent className="rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="text-xl">Delete Trip</DialogTitle>
+            <DialogTitle className="text-xl">
+              Delete trip to {trips.find((trip) => trip.id === deleteTripId)?.destination}?
+            </DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete this trip? This action cannot be
-              undone.
+              The itinerary and related trip details will be deleted. You can undo this for 5 seconds after confirming.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">

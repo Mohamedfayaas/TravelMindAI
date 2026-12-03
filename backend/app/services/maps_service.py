@@ -4,6 +4,7 @@ if API key provided; otherwise falls back to Nominatim (OpenStreetMap).
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, Optional
 
 import httpx
@@ -12,6 +13,12 @@ from app.core.config import settings
 from app.services.cache_service import CacheService
 
 logger = logging.getLogger(__name__)
+
+def _canonicalize_geocode_address(address: str) -> str:
+    normalized = re.sub(r"[^a-z0-9]", "", address.lower())
+    if any(alias in normalized for alias in ("tuticorn", "tuticorin", "thoothukudi")):
+        return "Thoothukudi, Tamil Nadu, India"
+    return address
 
 
 async def geocode(address: str) -> Dict[str, Any]:
@@ -27,6 +34,7 @@ async def geocode(address: str) -> Dict[str, Any]:
             except Exception:
                 pass
 
+    address = _canonicalize_geocode_address(address)
     provider_used = None
     if settings.GOOGLE_MAPS_API_KEY:
         provider_used = "google"

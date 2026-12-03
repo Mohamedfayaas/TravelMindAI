@@ -5,18 +5,14 @@ from sqlalchemy import select
 
 from app.models.user import User
 from app.tests.conftest import AsyncClient
+from app.tests.conftest import signup_verified
 
 
 @pytest.mark.asyncio
 async def test_admin_cost_dashboard_requires_admin(client: AsyncClient):
     """Non-admin users should receive a 403 on admin routes."""
     # Sign up as normal user
-    resp = await client.post("/api/auth/signup", json={
-        "email": "admin-protect@example.com",
-        "password": "testpass123",
-    })
-    assert resp.status_code == 201
-    token = resp.json()["access_token"]
+    token = await signup_verified(client, "admin-protect@example.com", "testpass123")
 
     resp = await client.get("/api/admin/cost-dashboard", headers={
         "Authorization": f"Bearer {token}",
@@ -29,12 +25,7 @@ async def test_admin_cost_dashboard_requires_admin(client: AsyncClient):
 async def test_admin_cost_dashboard_returns_data_for_admin(client: AsyncClient):
     """Admin users should be able to fetch the cost dashboard."""
     # Create a user and promote to admin directly in the test DB
-    signup_resp = await client.post("/api/auth/signup", json={
-        "email": "admin-success@example.com",
-        "password": "testpass123",
-    })
-    assert signup_resp.status_code == 201
-    token = signup_resp.json()["access_token"]
+    token = await signup_verified(client, "admin-success@example.com", "testpass123")
 
     # Promote the user by updating the DB through a direct engine session
     from app.db.base import AsyncSessionLocal

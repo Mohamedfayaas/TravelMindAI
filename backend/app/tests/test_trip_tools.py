@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -299,6 +300,51 @@ async def test_trip_tools_endpoints_return_data(auth_client: AsyncClient) -> Non
 
 
 @pytest.mark.asyncio
+async def test_booking_status_is_user_reported_and_persisted(auth_client: AsyncClient) -> None:
+    trip_payload = {
+        "destination": "Paris, France",
+        "start_date": "2026-12-01",
+        "end_date": "2026-12-03",
+        "budget": 3200,
+        "interests": ["culture"],
+        "travelers": 2,
+    }
+    trip_resp = await auth_client.post("/api/trips/generate", json=trip_payload)
+    assert trip_resp.status_code == 201, trip_resp.text
+    trip_id = trip_resp.json()["id"]
+
+    initial = await auth_client.get(f"/api/trips/{trip_id}/booking-status")
+    assert initial.status_code == 200
+    assert initial.json() == []
+
+    pending = await auth_client.put(
+        f"/api/trips/{trip_id}/booking-status/hotels",
+        json={"status": "pending", "note": "User-reported; awaiting provider confirmation"},
+    )
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["status"] == "pending"
+    assert pending.json()["note"].startswith("User-reported")
+
+    confirmed = await auth_client.put(
+        f"/api/trips/{trip_id}/booking-status/hotels",
+        json={"status": "confirmed", "note": "User marked confirmed"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+
+    persisted = await auth_client.get(f"/api/trips/{trip_id}/booking-status")
+    assert persisted.status_code == 200
+    assert len(persisted.json()) == 1
+    assert persisted.json()[0]["provider"] == "hotels"
+    assert persisted.json()[0]["status"] == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_booking_status_requires_authentication(client: AsyncClient) -> None:
+    response = await client.get("/api/trips/1/booking-status")
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
 @patch("app.api.routes.trip_tools.get_nearby_activities", new_callable=AsyncMock)
 async def test_local_activity_includes_klook_search(mock_activities, auth_client: AsyncClient) -> None:
     mock_activities.return_value = [
@@ -383,9 +429,56 @@ async def test_route_estimates_use_mapped_itinerary_stops(
     assert body["source"] == "OSRM"
     assert body["includes_live_traffic"] is False
     assert body["days"][0]["distance_meters"] == 2400
+    assert body["days"][0]["recommended_duration_seconds"] == 900
     assert body["days"][0]["legs"][0]["origin"] == "City Center"
     assert "google.com/maps/dir/" in body["days"][0]["google_maps_url"]
     mock_get_route.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@patch("app.api.routes.trips.AIService.generate_itinerary", new_callable=AsyncMock)
+@patch("app.services.risk_analysis_service.get_current_weather", new_callable=AsyncMock)
+@patch("app.services.risk_analysis_service.get_forecast", new_callable=AsyncMock)
+@patch("app.services.risk_analysis_service.get_air_quality", new_callable=AsyncMock)
+async def test_risk_analysis_flags_heavy_rain_on_trip_date(
+    mock_air_quality, mock_forecast, mock_weather, mock_trip_generate, auth_client: AsyncClient
+) -> None:
+    trip_start = date.today() + timedelta(days=1)
+    trip_end = trip_start + timedelta(days=1)
+    mock_trip_generate.return_value = make_mock_itinerary_response()
+    mock_weather.return_value = {"normalized": {"temp_c": 22, "wind_speed_m_s": 3}, "raw": {}}
+    mock_forecast.return_value = {
+        "normalized": [
+            {"date": trip_start.isoformat(), "precipitation_mm": 18},
+            {"date": trip_end.isoformat(), "precipitation_mm": 0},
+        ],
+        "raw": {},
+    }
+    mock_air_quality.return_value = {"normalized": {"aqi": 30, "pm25": 8}, "raw": {}}
+
+    trip_resp = await auth_client.post(
+        "/api/trips/generate",
+        json={
+            "destination": "London, United Kingdom",
+            "start_date": trip_start.isoformat(),
+            "end_date": trip_end.isoformat(),
+            "budget": 1500,
+            "interests": ["culture"],
+            "travelers": 1,
+        },
+    )
+    assert trip_resp.status_code == 201, trip_resp.text
+
+    response = await auth_client.get(
+        f"/api/trips/{trip_resp.json()['id']}/risk-analysis"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["weather_forecast_alerts"]) == 1
+    assert trip_start.isoformat() in body["weather_forecast_alerts"][0]
+    assert body["weather_risk_score"] >= 5
+    mock_forecast.assert_awaited_once()
 
 
 def test_risk_analysis_service_adds_health_alert_actions():

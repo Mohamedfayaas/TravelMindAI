@@ -1,4 +1,5 @@
 import type { ErrorLog } from '@/types';
+import { formatDateTime } from '@/services/date-format';
 
 export function ErrorLogList({ items }: { items: ErrorLog[] }) {
   if (!items || items.length === 0) {
@@ -11,7 +12,7 @@ export function ErrorLogList({ items }: { items: ErrorLog[] }) {
         <div key={e.id} className="rounded-lg border p-3 bg-white">
           <div className="flex items-center justify-between">
             <div className="font-medium text-slate-800">{e.level}</div>
-            <div className="text-sm text-slate-500">{new Date(e.created_at).toLocaleString()}</div>
+            <div className="text-sm text-slate-500">{formatDateTime(e.created_at)}</div>
           </div>
           <div className="mt-1 text-sm text-slate-700">{e.message}</div>
           {e.metadata ? (

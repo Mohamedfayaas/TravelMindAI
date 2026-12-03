@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { tripsAPI } from '@/services/api';
+import { formatDateTime } from '@/services/date-format';
+import { formatCurrency } from '@/services/destination-currency';
 import type {
   ActivitySuggestion,
   Collaborator,
@@ -18,10 +20,12 @@ import toast from 'react-hot-toast';
 
 interface CollaborationPanelProps {
   tripId: string;
+  tripBudget: number;
+  currencyCode: string;
   days: Array<{ id?: number; day_number: number; title: string }>;
 }
 
-export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
+export function CollaborationPanel({ tripId, tripBudget, currencyCode, days }: CollaborationPanelProps) {
   const { token, user } = useAuth();
   const [collaborators, setCollaborators] = useState<Collaborator[]>([]);
   const [comments, setComments] = useState<CollaborationComment[]>([]);
@@ -50,6 +54,8 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
     () => expenses.reduce((total, expense) => total + expense.amount, 0),
     [expenses],
   );
+  const budgetUsage = tripBudget > 0 ? Math.min(100, (expenseTotal / tripBudget) * 100) : 0;
+  const budgetRemaining = tripBudget - expenseTotal;
   const expenseBalances = useMemo(() => {
     const balances = new Map<number, number>();
     const names = new Map<number, string>();
@@ -434,7 +440,7 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
               <Input
                 type="number"
                 min="0"
-                placeholder="Estimated cost (₹)"
+                placeholder={`Estimated cost (${currencyCode})`}
                 value={suggestionCost}
                 onChange={(event) => setSuggestionCost(event.target.value)}
               />
@@ -470,7 +476,7 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
                         Day {days.find((day) => day.id === suggestion.itinerary_day_id)?.day_number ?? '?'} · {suggestion.activity_type} · Suggested by {suggestion.suggested_by_email}
                       </p>
                     </div>
-                    <span className="rounded-full bg-amber-50 px-2 py-1 text-xs text-amber-800">₹{suggestion.estimated_cost}</span>
+                    <span className="rounded-full bg-amber-50 px-2 py-1 text-xs text-amber-800">{formatCurrency(suggestion.estimated_cost, currencyCode)}</span>
                   </div>
                   <p className="mt-2 text-sm text-slate-700">{suggestion.description}</p>
                   <div className="mt-3 flex gap-2">
@@ -527,7 +533,7 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
                 <div key={comment.id} className="rounded-2xl border border-slate-200 p-4">
                   <p className="text-sm font-semibold text-slate-900">{comment.user_email}</p>
                   <p className="mt-2 text-sm text-slate-700">{comment.message}</p>
-                  <p className="mt-2 text-xs text-slate-500">{new Date(comment.created_at).toLocaleString()}</p>
+                  <p className="mt-2 text-xs text-slate-500">{formatDateTime(comment.created_at)}</p>
                 </div>
               ))
             )}
@@ -543,19 +549,50 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl bg-amber-50 p-4">
               <p className="text-sm text-amber-800">Total recorded</p>
-              <p className="mt-1 text-2xl font-semibold text-amber-950">₹{expenseTotal.toLocaleString('en-IN')}</p>
+              <p className="mt-1 text-2xl font-semibold text-amber-950">{formatCurrency(expenseTotal, currencyCode)}</p>
             </div>
             <div className="rounded-xl bg-slate-50 p-4">
-              <p className="text-sm text-slate-600">Settlement balances</p>
-              <p className="mt-1 text-sm text-slate-700">
-                {expenseBalances.length === 0
-                  ? 'Everyone is settled'
-                  : 'Positive balances are owed back; negative balances are owed.'}
+              <p className="text-sm text-slate-600">Trip budget</p>
+              <p className="mt-1 text-2xl font-semibold text-slate-900">{formatCurrency(tripBudget, currencyCode)}</p>
+            </div>
+            <div className={`rounded-xl p-4 ${budgetRemaining < 0 ? 'bg-rose-50' : 'bg-emerald-50'}`}>
+              <p className={`text-sm ${budgetRemaining < 0 ? 'text-rose-800' : 'text-emerald-800'}`}>
+                {budgetRemaining < 0 ? 'Over budget' : 'Budget remaining'}
+              </p>
+              <p className={`mt-1 text-2xl font-semibold ${budgetRemaining < 0 ? 'text-rose-950' : 'text-emerald-950'}`}>
+                {formatCurrency(Math.abs(budgetRemaining), currencyCode)}
               </p>
             </div>
+          </div>
+          <div>
+            <div className="mb-1 flex justify-between text-xs text-slate-600">
+              <span>Recorded spend</span>
+              <span>{Math.round(tripBudget > 0 ? (expenseTotal / tripBudget) * 100 : 0)}% of budget</span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Trip budget spent"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(budgetUsage)}
+              className="h-2.5 overflow-hidden rounded-full bg-slate-100"
+            >
+              <div
+                className={`h-full rounded-full transition-all ${budgetRemaining < 0 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+                style={{ width: `${budgetUsage}%` }}
+              />
+            </div>
+          </div>
+          <div className="rounded-xl bg-slate-50 p-4">
+            <p className="text-sm text-slate-600">Settlement balances</p>
+            <p className="mt-1 text-sm text-slate-700">
+              {expenseBalances.length === 0
+                ? 'Everyone is settled'
+                : 'Positive balances are owed back; negative balances are owed.'}
+            </p>
           </div>
           {expenseBalances.length > 0 && (
             <div className="space-y-2">
@@ -563,7 +600,7 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
                 <div key={balance.userId} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm">
                   <span className="font-medium text-slate-700">{balance.name}</span>
                   <span className={balance.balance > 0 ? 'font-semibold text-emerald-700' : 'font-semibold text-rose-700'}>
-                    {balance.balance > 0 ? 'gets back' : 'owes'} ₹{Math.abs(balance.balance).toFixed(2)}
+                    {balance.balance > 0 ? 'gets back' : 'owes'} {formatCurrency(Math.abs(balance.balance), currencyCode)}
                   </span>
                 </div>
               ))}
@@ -619,13 +656,13 @@ export function CollaborationPanel({ tripId, days }: CollaborationPanelProps) {
                 <div key={expense.id} className="rounded-2xl border border-slate-200 p-4">
                   <div className="flex items-center justify-between gap-3">
                     <p className="font-semibold text-slate-900">{expense.description}</p>
-                    <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">₹{expense.amount}</span>
+                    <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">{formatCurrency(expense.amount, currencyCode)}</span>
                   </div>
                   <p className="text-sm text-slate-600">
                   Paid by {expense.paid_by_user_email || 'Unknown'} • Split between {[...new Set([expense.paid_by_user_id, ...expense.split_with].filter((id) => typeof id === 'number'))].length} people
                   </p>
-                  <p className="text-xs text-slate-500">Share: ₹{expense.per_person_share.toFixed(2)}</p>
-                  <p className="mt-1 text-xs text-slate-400">{new Date(expense.created_at).toLocaleString()}</p>
+                  <p className="text-xs text-slate-500">Share: {formatCurrency(expense.per_person_share, currencyCode)}</p>
+                  <p className="mt-1 text-xs text-slate-400">{formatDateTime(expense.created_at)}</p>
                 </div>
               ))
             )}

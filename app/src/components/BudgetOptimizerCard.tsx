@@ -5,12 +5,14 @@ import { tripsAPI } from '@/services/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { formatCurrency, normalizeCurrencyCode } from '@/services/destination-currency';
 
 interface BudgetOptimizerCardProps {
   tripId: string;
 }
 
 interface BudgetAnalysis {
+  currency_code: string;
   budget_score: number;
   budget_status: string;
   projected_total_cost: number;
@@ -102,6 +104,9 @@ export function BudgetOptimizerCard({ tripId }: BudgetOptimizerCardProps) {
     return null;
   }
 
+  const currencyCode = normalizeCurrencyCode(analysis.currency_code);
+  const amount = (value: number) => formatCurrency(value, currencyCode);
+
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}>
       <Card className="rounded-2xl border-slate-200 shadow-sm">
@@ -129,20 +134,30 @@ export function BudgetOptimizerCard({ tripId }: BudgetOptimizerCardProps) {
                 <p className="text-xs uppercase tracking-wide text-slate-500">Budget score</p>
               </div>
               <div>
-                <p className="text-2xl font-semibold text-slate-900">₹{analysis.projected_total_cost}</p>
+                <p className="text-2xl font-semibold text-slate-900">{amount(analysis.projected_total_cost)}</p>
                 <p className="text-xs uppercase tracking-wide text-slate-500">Projected total</p>
               </div>
             </div>
           </div>
 
+          {analysis.budget_status === 'Over Budget' && (
+            <div role="alert" className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>
+                The estimated trip cost is over budget by{' '}
+                <strong>{amount(analysis.savings_potential)}</strong>. Review the alternatives below.
+              </p>
+            </div>
+          )}
+
           <div className="grid gap-3 md:grid-cols-2">
             <div className="rounded-2xl border border-slate-200 p-3">
               <p className="text-sm font-medium text-slate-700">Remaining budget</p>
-              <p className="mt-1 text-xl font-semibold text-emerald-600">₹{analysis.estimated_remaining_budget}</p>
+              <p className="mt-1 text-xl font-semibold text-emerald-600">{amount(analysis.estimated_remaining_budget)}</p>
             </div>
             <div className="rounded-2xl border border-slate-200 p-3">
               <p className="text-sm font-medium text-slate-700">Savings potential</p>
-              <p className="mt-1 text-xl font-semibold text-amber-600">₹{analysis.savings_potential}</p>
+              <p className="mt-1 text-xl font-semibold text-amber-600">{amount(analysis.savings_potential)}</p>
             </div>
           </div>
 
@@ -158,12 +173,12 @@ export function BudgetOptimizerCard({ tripId }: BudgetOptimizerCardProps) {
                 <div key={day.day_number} className="rounded-xl bg-slate-50 px-3 py-2 text-sm">
                   <div className="flex items-center justify-between gap-2">
                     <span>Day {day.day_number}</span>
-                    <span className="font-semibold">₹{day.predicted_cost.toLocaleString('en-IN')}</span>
+                    <span className="font-semibold">{amount(day.predicted_cost)}</span>
                     <span className="text-slate-500">{day.status}</span>
                   </div>
                   <p className="mt-1 text-xs text-slate-500">
-                    Stay ₹{day.accommodation_cost.toLocaleString('en-IN')} · Meals ₹{day.food_cost.toLocaleString('en-IN')} ·
-                    Local travel ₹{day.transport_cost.toLocaleString('en-IN')} · Activities ₹{day.activity_cost.toLocaleString('en-IN')}
+                    Stay {amount(day.accommodation_cost)} · Meals {amount(day.food_cost)} ·
+                    Local travel {amount(day.transport_cost)} · Activities {amount(day.activity_cost)}
                   </p>
                 </div>
               ))}
@@ -182,7 +197,7 @@ export function BudgetOptimizerCard({ tripId }: BudgetOptimizerCardProps) {
                     <Badge variant="outline" className="rounded-full">{item.impact}</Badge>
                   </div>
                   <p className="mt-1 text-slate-600">{item.description}</p>
-                  <p className="mt-2 text-xs text-emerald-600">Estimated savings: ₹{item.estimated_savings}</p>
+                  <p className="mt-2 text-xs text-emerald-600">Estimated savings: {amount(item.estimated_savings)}</p>
                 </div>
               ))}
             </div>
@@ -195,7 +210,7 @@ export function BudgetOptimizerCard({ tripId }: BudgetOptimizerCardProps) {
                 <div key={item.title} className="rounded-xl border border-slate-200 p-3 text-sm">
                   <p className="font-medium text-slate-800">{item.title}</p>
                   <p className="mt-1 text-slate-600">{item.description}</p>
-                  <p className="mt-2 text-xs text-emerald-600">Potential savings: ₹{item.estimated_savings}</p>
+                  <p className="mt-2 text-xs text-emerald-600">Potential savings: {amount(item.estimated_savings)}</p>
                 </div>
               ))}
             </div>

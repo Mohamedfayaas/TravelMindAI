@@ -5,6 +5,7 @@ from datetime import date
 import math
 from typing import Any
 
+from app.core.currencies import currency_code_for_destination, currency_symbol
 from app.models.trip import ItineraryDay, Trip
 
 
@@ -15,22 +16,29 @@ class BudgetOptimizerService:
         """Return a structured budget summary and optimization suggestions."""
         days = [day for day in (itinerary_days or []) if day is not None]
         budget_limit = self._normalize_budget(getattr(trip, "budget", None))
+        destination = getattr(trip, "destination", "your destination")
+        currency_code = getattr(
+            trip, "currency_code", currency_code_for_destination(destination)
+        )
+        symbol = currency_symbol(currency_code)
         day_count = len(days) or self._trip_day_count(trip)
         daily_prediction = self._estimate_daily_spending(
             trip=trip,
             days=days,
             day_count=day_count,
             budget_limit=budget_limit,
+            currency_code=currency_code,
         )
         projected_total = sum(day["predicted_cost"] for day in daily_prediction)
 
         if budget_limit <= 0:
             return self._build_unset_budget_response(
                 trip_id=trip.id,
-                destination=getattr(trip, "destination", "your destination"),
+                destination=destination,
                 travelers=self._normalize_travelers(getattr(trip, "travelers", 1)),
                 projected_total=projected_total,
                 daily_prediction=daily_prediction,
+                currency_code=currency_code,
             )
 
         remaining_budget = max(0, budget_limit - projected_total)
@@ -73,20 +81,21 @@ class BudgetOptimizerService:
         ]
 
         budget_comparison = (
-            f"approximately ₹{savings_potential} over budget"
+            f"approximately {symbol}{savings_potential:,} over budget"
             if savings_potential
-            else f"approximately ₹{remaining_budget} under budget"
+            else f"approximately {symbol}{remaining_budget:,} under budget"
         )
         summary = (
             f"Estimated group spending for {day_count} day(s) in {getattr(trip, 'destination', 'your destination')} "
-            f"is ₹{projected_total} (about ₹{round(projected_total / day_count):,} per day for "
-            f"{self._normalize_travelers(getattr(trip, 'travelers', 1))} traveler(s)), against a ₹{budget_limit} budget. "
+            f"is {symbol}{projected_total:,} (about {symbol}{round(projected_total / day_count):,} per day for "
+            f"{self._normalize_travelers(getattr(trip, 'travelers', 1))} traveler(s)), against a {symbol}{budget_limit:,} budget. "
             f"The estimate includes a basic stay, three meals, local transport, and listed paid activities; "
-            f"it is a planning estimate, not a live quote. It is {budget_comparison}."
+            f"it is a planning estimate in {currency_code}, not a live quote. It is {budget_comparison}."
         )
 
         return {
             "trip_id": trip.id,
+            "currency_code": currency_code,
             "budget_limit": budget_limit,
             "projected_total_cost": projected_total,
             "estimated_remaining_budget": remaining_budget,
@@ -106,10 +115,13 @@ class BudgetOptimizerService:
         travelers: int,
         projected_total: int,
         daily_prediction: list[dict[str, Any]],
+        currency_code: str,
     ) -> dict[str, Any]:
         """Return estimated costs even when the trip budget has not been set."""
+        symbol = currency_symbol(currency_code)
         return {
             "trip_id": trip_id,
+            "currency_code": currency_code,
             "budget_limit": 0,
             "projected_total_cost": projected_total,
             "estimated_remaining_budget": 0,
@@ -133,9 +145,9 @@ class BudgetOptimizerService:
                 }
             ],
             "summary": (
-                f"Estimated group spending for {destination} is about ₹{projected_total:,} for "
+                f"Estimated group spending for {destination} is about {symbol}{projected_total:,} for "
                 f"{travelers} traveler(s), including a basic stay, three meals, local transport, "
-                "and listed paid activities. This is a planning estimate, not a live quote. "
+                f"and listed paid activities. This is a planning estimate in {currency_code}, not a live quote. "
                 "Set a budget to compare it with your plan."
             ),
         }
@@ -146,30 +158,26 @@ class BudgetOptimizerService:
         days: list[ItineraryDay],
         day_count: int,
         budget_limit: int,
+        currency_code: str,
     ) -> list[dict[str, Any]]:
         travelers = self._normalize_travelers(getattr(trip, "travelers", 1))
         room_count = math.ceil(travelers / 2)
-        destination = str(getattr(trip, "destination", "") or "")
-        is_india_trip = self._is_india_destination(destination)
-
-        if is_india_trip:
-            room_rate, meal_rate, transport_rate = 1500, 600, 400 + max(0, travelers - 1) * 100
-        else:
-            room_rate, meal_rate, transport_rate = 7000, 2500, 1200 + max(0, travelers - 1) * 600
+        room_rate, meal_rate, transport_base, rounding_unit = self._daily_cost_profile(currency_code)
+        transport_rate = transport_base + max(0, travelers - 1) * max(1, transport_base // 4)
 
         base_accommodation = room_rate * room_count
         base_food = meal_rate * travelers
         base_essentials = base_accommodation + base_food + transport_rate
         daily_budget = budget_limit / max(1, day_count) if budget_limit else 0
         spend_tier = max(1.0, min(3.0, daily_budget / max(1, base_essentials)))
-        accommodation_cost = self._round_up_to_hundreds(base_accommodation * spend_tier)
-        food_cost = self._round_up_to_hundreds(base_food * spend_tier)
-        transport_cost = self._round_up_to_hundreds(transport_rate * spend_tier)
+        accommodation_cost = self._round_up(base_accommodation * spend_tier, rounding_unit)
+        food_cost = self._round_up(base_food * spend_tier, rounding_unit)
+        transport_cost = self._round_up(transport_rate * spend_tier, rounding_unit)
 
         predictions = []
         prediction_days = days or [None] * day_count
         for index, day in enumerate(prediction_days, start=1):
-            activity_cost = self._activity_cost(day)
+            activity_cost = self._activity_cost(day, rounding_unit)
             predicted_cost = accommodation_cost + food_cost + transport_cost + activity_cost
             day_number = self._normalize_cost(getattr(day, "day_number", index)) if day else index
             predictions.append({
@@ -186,7 +194,7 @@ class BudgetOptimizerService:
             })
         return predictions
 
-    def _activity_cost(self, day: ItineraryDay | None) -> int:
+    def _activity_cost(self, day: ItineraryDay | None, rounding_unit: int = 100) -> int:
         if day is None:
             return 0
 
@@ -200,7 +208,7 @@ class BudgetOptimizerService:
             )
         else:
             activity_total = self._normalize_cost(getattr(day, "estimated_cost", 0))
-        return self._round_up_to_hundreds(activity_total)
+        return self._round_up(activity_total, rounding_unit)
 
     def _normalize_travelers(self, value: Any) -> int:
         try:
@@ -208,14 +216,62 @@ class BudgetOptimizerService:
         except (TypeError, ValueError):
             return 1
 
-    def _is_india_destination(self, destination: str) -> bool:
-        india_markers = (
-            "india", "tamil nadu", "madurai", "coimbatore", "sivakasi", "chennai",
-            "mumbai", "delhi", "bengaluru", "bangalore", "hyderabad", "kolkata",
-            "jaipur", "goa", "kochi", "kerala", "ooty", "mysore", "pune",
-        )
-        normalized = destination.casefold()
-        return any(marker in normalized for marker in india_markers)
+    def _daily_cost_profile(self, currency_code: str) -> tuple[int, int, int, int]:
+        profiles = {
+            "INR": (1500, 600, 400, 100),
+            "USD": (140, 50, 35, 1),
+            "EUR": (130, 45, 30, 1),
+            "GBP": (120, 45, 30, 1),
+            "JPY": (15000, 5000, 3000, 1000),
+            "KRW": (150000, 50000, 30000, 10000),
+            "IDR": (1500000, 500000, 300000, 100000),
+            "VND": (1200000, 400000, 250000, 100000),
+            "THB": (2500, 800, 500, 100),
+            "SGD": (180, 60, 35, 10),
+            "MYR": (450, 140, 80, 10),
+            "AED": (400, 130, 80, 10),
+            "CNY": (800, 250, 120, 10),
+            "LKR": (12000, 4000, 2000, 1000),
+            "NPR": (5000, 1800, 1000, 100),
+            "BDT": (5000, 1600, 900, 100),
+            "PKR": (8000, 2500, 1500, 100),
+            "AUD": (200, 65, 40, 10),
+            "CAD": (180, 60, 35, 10),
+            "NZD": (200, 65, 40, 10),
+            "CHF": (180, 70, 45, 10),
+            "SEK": (1400, 450, 250, 100),
+            "NOK": (1500, 500, 300, 100),
+            "DKK": (900, 300, 180, 100),
+            "TRY": (3500, 1000, 500, 100),
+            "ZAR": (1800, 600, 350, 100),
+            "BRL": (600, 200, 100, 10),
+            "MXN": (2500, 800, 500, 100),
+            "SAR": (500, 160, 100, 10),
+            "QAR": (450, 150, 100, 10),
+            "OMR": (50, 18, 12, 1),
+            "KWD": (45, 15, 10, 1),
+            "PHP": (4500, 1500, 900, 100),
+            "RUB": (6000, 2000, 1200, 100),
+            "EGP": (2500, 800, 500, 100),
+            "ARS": (80000, 25000, 15000, 1000),
+            "CZK": (2500, 800, 500, 100),
+            "PLN": (500, 180, 100, 10),
+            "ILS": (500, 180, 120, 10),
+            "TWD": (4000, 1300, 800, 100),
+            "HKD": (1000, 350, 200, 10),
+            "KHR": (600000, 180000, 120000, 10000),
+            "LAK": (1500000, 500000, 300000, 10000),
+            "MMK": (100000, 35000, 20000, 1000),
+            "MAD": (700, 220, 130, 10),
+            "KES": (8000, 2500, 1500, 100),
+            "HUF": (45000, 15000, 9000, 1000),
+            "RON": (350, 120, 70, 10),
+            "ISK": (18000, 6000, 3500, 1000),
+            "PEN": (400, 130, 80, 10),
+            "COP": (250000, 80000, 50000, 10000),
+            "CLP": (70000, 25000, 15000, 1000),
+        }
+        return profiles.get(currency_code, profiles["INR"])
 
     def _trip_day_count(self, trip: Trip) -> int:
         start_date = getattr(trip, "start_date", None)
@@ -224,9 +280,9 @@ class BudgetOptimizerService:
             return max(1, (end_date - start_date).days + 1)
         return 1
 
-    def _round_up_to_hundreds(self, amount: float) -> int:
-        """Round estimated travel costs up to a practical INR amount."""
-        return int(math.ceil(amount / 100) * 100) if amount > 0 else 0
+    def _round_up(self, amount: float, unit: int) -> int:
+        """Round estimates to a practical unit for the destination currency."""
+        return int(math.ceil(amount / unit) * unit) if amount > 0 else 0
 
     def _normalize_budget(self, value: Any) -> int:
         """Normalize a budget value to a non-negative integer."""

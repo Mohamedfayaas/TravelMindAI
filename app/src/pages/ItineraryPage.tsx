@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { realtimeAPI, tripsAPI } from '@/services/api';
+import { formatDate, formatDateTime } from '@/services/date-format';
 import type { Trip, DayItinerary, TripVariant, ChatMessage } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -42,14 +43,28 @@ import { ShareTripDialog } from '@/components/ShareTripDialog';
 import { BudgetOptimizerCard } from '@/components/BudgetOptimizerCard';
 import { PackingAssistantPanel } from '@/components/PackingAssistantPanel';
 import { RiskAnalysisCard } from '@/components/RiskAnalysisCard';
+import { TripReadinessCard } from '@/components/TripReadinessCard';
+import { TripJournal } from '@/components/TripJournal';
 import { CollaborationPanel } from '@/components/CollaborationPanel';
 import { DayFeedback } from '@/components/DayFeedback';
 import { TripTools } from '@/components/TripTools';
 import { TripCalendarActions } from '@/components/TripCalendarActions';
+import { TripTravelOrganizer } from '@/components/TripTravelOrganizer';
+import { allocateTripBudget, type DayBudgetAllocation } from '@/services/budget-allocation';
 import { MoodBoard } from '@/components/MoodBoard';
 import { MaduraiSightseeingGuide } from '@/components/MaduraiSightseeingGuide';
 import { useAuth } from '@/context/AuthContext';
 import { getOfflineTrip, saveOfflineTrip } from '@/services/offline-trip-cache';
+import { getImportantPlaces, getItineraryPlaceCandidates } from '@/services/important-places';
+import { getActivityCostEstimate } from '@/services/activity-cost-estimate';
+import { formatCurrency, getCurrencyCode } from '@/services/destination-currency';
+import type { LocalActivity } from '@/hooks/use-trip-tools';
+
+const variantDisplayNames: Record<TripVariant['name'], string> = {
+  Budget: 'Economy',
+  'Mid-Range': 'Balanced',
+  Luxury: 'Premium',
+};
 
 type DestinationMapLocation = {
   lat: number;
@@ -101,7 +116,10 @@ export default function ItineraryPage() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [weatherReadinessAlerts, setWeatherReadinessAlerts] = useState<string[] | null>();
+  const [reminderSet, setReminderSet] = useState(false);
   const [isOfflineCopy, setIsOfflineCopy] = useState(false);
+  const [offlineCopySaved, setOfflineCopySaved] = useState(false);
   const [destinationLocation, setDestinationLocation] = useState<DestinationMapLocation | null>(null);
   const [isLoadingDestinationLocation, setIsLoadingDestinationLocation] = useState(false);
   const [destinationLocationError, setDestinationLocationError] = useState<string | null>(null);
@@ -117,11 +135,32 @@ export default function ItineraryPage() {
   const [isLoadingVariants, setIsLoadingVariants] = useState(false);
   const [isExportingPDF, setIsExportingPDF] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
+  const [nearbyPlaces, setNearbyPlaces] = useState<LocalActivity[]>([]);
+  const [nearbyPlacesLoading, setNearbyPlacesLoading] = useState(true);
+  const [nearbyPlacesError, setNearbyPlacesError] = useState<string | null>(null);
+  const [retryNearbyPlaces, setRetryNearbyPlaces] = useState<(() => void) | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const handleLocalActivitiesChange = useCallback((
+    activities: LocalActivity[],
+    isLoadingActivities: boolean,
+    error: string | null,
+    retry: () => void,
+  ) => {
+    setNearbyPlaces(activities);
+    setNearbyPlacesLoading(isLoadingActivities);
+    setNearbyPlacesError(error);
+    setRetryNearbyPlaces(() => retry);
+  }, []);
+
+  useEffect(() => {
+    setWeatherReadinessAlerts(undefined);
+  }, [trip?.id]);
 
   useEffect(() => {
     if (!id) return;
     let isActive = true;
+    setOfflineCopySaved(false);
+    setIsOfflineCopy(false);
     void tripsAPI
       .getTrip(id)
       .then((data) => {
@@ -131,10 +170,13 @@ export default function ItineraryPage() {
         if (user?.id) {
           try {
             saveOfflineTrip(user.id, data);
+            setOfflineCopySaved(true);
           } catch (error) {
+            setOfflineCopySaved(false);
             console.error('Could not save an offline trip copy.', error);
             toast.error('Trip loaded, but this browser could not save an offline copy.');
           }
+
         }
         if (data.itinerary_days) {
           setExpandedDays(new Set(data.itinerary_days.map((_, i) => i)));
@@ -146,6 +188,7 @@ export default function ItineraryPage() {
         if (cachedTrip) {
           setTrip(cachedTrip);
           setIsOfflineCopy(true);
+          setOfflineCopySaved(true);
           if (cachedTrip.itinerary_days) {
             setExpandedDays(new Set(cachedTrip.itinerary_days.map((_, i) => i)));
           }
@@ -346,7 +389,7 @@ export default function ItineraryPage() {
         : null
     );
     setShowVariants(false);
-    toast.success(`${variant.name} variant selected!`);
+    toast.success(`${variantDisplayNames[variant.name]} variant selected!`);
   };
 
   if (isLoading) {
@@ -373,6 +416,7 @@ export default function ItineraryPage() {
     );
   }
 
+  const currencyCode = trip.currency_code ?? getCurrencyCode(trip.destination);
   const allLocations =
     trip.itinerary_days?.flatMap(
       (day) =>
@@ -387,6 +431,13 @@ export default function ItineraryPage() {
   const mapCenter = allLocations.length > 0
     ? { lat: allLocations[0].lat, lng: allLocations[0].lng }
     : destinationLocation;
+  const liveImportantPlaces = getImportantPlaces(nearbyPlaces, trip.destination);
+  const itineraryPlaces = getImportantPlaces(
+    trip.itinerary_days?.flatMap((day) => getItineraryPlaceCandidates(day.activities)) ?? [],
+    trip.destination,
+  );
+  const isShowingItineraryPlaces = liveImportantPlaces.length === 0;
+  const importantPlaces = isShowingItineraryPlaces ? itineraryPlaces : liveImportantPlaces;
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-[#f5f8f7] px-4 py-8 sm:px-6 lg:px-8">
@@ -408,12 +459,11 @@ export default function ItineraryPage() {
             <div className="flex flex-wrap items-center gap-4 text-sm text-slate-600">
               <span className="flex items-center gap-1.5">
                 <Calendar className="h-4 w-4 text-teal-500" />
-                {new Date(trip.start_date).toLocaleDateString()} -{' '}
-                {new Date(trip.end_date).toLocaleDateString()}
+                {formatDate(trip.start_date)} - {formatDate(trip.end_date)}
               </span>
               <span className="flex items-center gap-1.5">
                 <DollarSign className="h-4 w-4 text-emerald-500" />
-                ₹{trip.budget.toLocaleString()}
+                {formatCurrency(trip.budget, currencyCode)}
               </span>
             </div>
           </div>
@@ -424,7 +474,7 @@ export default function ItineraryPage() {
               className="rounded-xl"
             >
               <GitCompare className="h-4 w-4 mr-2" />
-              Compare
+              Compare budget styles
             </Button>
             <Button
               variant="outline"
@@ -464,6 +514,9 @@ export default function ItineraryPage() {
 
       <ShareTripDialog
         tripId={trip.id}
+        destination={trip.destination}
+        startDate={trip.start_date}
+        endDate={trip.end_date}
         isOpen={isShareOpen}
         onOpenChange={setIsShareOpen}
       />
@@ -473,17 +526,141 @@ export default function ItineraryPage() {
           Offline copy · live booking, route, and nearby-place data are unavailable until you reconnect.
         </div>
       )}
+      {!isOfflineCopy && offlineCopySaved && (
+        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          This itinerary is saved on this device for offline access. Live maps and travel tools still need an internet connection.
+        </div>
+      )}
 
-      <div className="mb-6">
-        <TripCalendarActions trip={trip} />
-      </div>
+      <section className="mb-8" aria-labelledby="important-places-heading">
+        <div className="mb-3">
+          <h2 id="important-places-heading" className="text-xl font-bold text-slate-950">
+            Important Places to Visit
+          </h2>
+          <p className="text-sm text-slate-600">
+            {importantPlaces.some((place) => place.source === "TravelMind curated coordinates")
+              ? `Exact coordinates · OpenStreetMap and curated ${trip.destination} landmarks`
+              : "Nearby mapped landmarks with exact coordinates · OpenStreetMap"}
+          </p>
+        </div>
+        {importantPlaces.length > 0 ? (
+          <>
+            {isShowingItineraryPlaces && (
+              <p className="mb-3 text-sm text-slate-600">
+                Showing verified places from your itinerary
+                {nearbyPlacesLoading ? " while nearby landmarks load." : "."}
+              </p>
+            )}
+            {nearbyPlacesError && (
+              <div className="mb-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => retryNearbyPlaces?.()}
+                  disabled={nearbyPlacesLoading}
+                >
+                  {nearbyPlacesLoading ? "Refreshing…" : "Refresh nearby places"}
+                </Button>
+              </div>
+            )}
+            {importantPlaces.some((place) => place.source === "TravelMind curated coordinates") && (
+              <p className="mb-3 text-sm text-slate-600">
+                {trip.destination} includes curated landmarks and exact map coordinates.
+              </p>
+            )}
+          <ul className="space-y-3">
+            {importantPlaces.map((activity) => {
+              const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${activity.lat},${activity.lon}`)}`;
+              return (
+                <li key={activity.id ?? `${activity.name}-${activity.lat}-${activity.lon}`} className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 py-3 text-sm">
+                  <div>
+                    <p className="font-semibold text-slate-900">{activity.name}</p>
+                    {activity.address && (
+                      <p className="text-slate-600">{activity.address}</p>
+                    )}
+                    <p className="text-slate-600">
+                      {activity.category}
+                      {Number.isFinite(activity.distance_meters) &&
+                        ` · ${(activity.distance_meters! / 1000).toFixed(1)} km away`}
+                    </p>
+                    <p className="font-mono text-xs text-slate-600">
+                      {activity.lat.toFixed(6)}, {activity.lon.toFixed(6)}
+                    </p>
+                  </div>
+                  <a href={mapsUrl} target="_blank" rel="noreferrer" className="font-medium text-teal-700 hover:underline">
+                    Open exact location in Google Maps
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+          </>
+        ) : nearbyPlacesLoading ? (
+          <p className="text-sm text-slate-500">Finding mapped places…</p>
+        ) : nearbyPlacesError ? (
+          <div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => retryNearbyPlaces?.()}
+              disabled={nearbyPlacesLoading}
+            >
+              Show important places
+            </Button>
+          </div>
+        ) : (
+          <p className="text-sm text-slate-500">
+            No mapped sightseeing landmarks with exact coordinates were found for this destination.
+          </p>
+        )}
+      </section>
 
       <div className="mb-6 space-y-6">
+        <TripReadinessCard
+          trip={trip}
+          reminderSet={reminderSet}
+          weatherAlerts={weatherReadinessAlerts}
+        />
+        {user?.id && (
+          <TripTravelOrganizer tripId={String(trip.id)} userId={user.id} />
+        )}
+        {user?.id && (
+          <TripJournal
+            tripId={trip.id}
+            userId={user.id}
+            days={trip.itinerary_days ?? []}
+          />
+        )}
+        <div className="mb-6" id="trip-calendar-actions">
+          <TripCalendarActions
+            trip={trip}
+            weatherAlerts={weatherReadinessAlerts}
+            onReminderChange={setReminderSet}
+          />
+        </div>
         <BudgetOptimizerCard tripId={trip.id} />
         <PackingAssistantPanel tripId={trip.id} />
-        <RiskAnalysisCard tripId={trip.id} />
-        <CollaborationPanel tripId={trip.id} days={trip.itinerary_days ?? []} />
-        <TripTools tripId={trip.id} />
+        <div id="trip-weather-safety">
+          <RiskAnalysisCard
+            tripId={trip.id}
+            onReadinessChange={setWeatherReadinessAlerts}
+          />
+        </div>
+        <CollaborationPanel
+          tripId={trip.id}
+          tripBudget={trip.budget}
+          currencyCode={currencyCode}
+          days={trip.itinerary_days ?? []}
+        />
+        <div id="trip-tools">
+          <TripTools
+            tripId={trip.id}
+            defaultTravelDate={trip.start_date}
+            onLocalActivitiesChange={handleLocalActivitiesChange}
+          />
+        </div>
         {trip.destination.toLocaleLowerCase().includes('madurai') && (
           <MaduraiSightseeingGuide />
         )}
@@ -546,8 +723,15 @@ export default function ItineraryPage() {
                 day={day}
                 tripId={trip.id}
                 index={index}
+                travelers={trip.travelers}
+                currencyCode={currencyCode}
                 isExpanded={expandedDays.has(index)}
                 onToggle={() => toggleDay(index)}
+                budgetAllocation={allocateTripBudget(
+                  trip.budget,
+                  trip.itinerary_days?.length ?? 1,
+                  day.day_number
+                )}
               />
             ))}
           </motion.div>
@@ -740,7 +924,7 @@ export default function ItineraryPage() {
               <div className="p-6 border-b border-slate-100 flex items-center justify-between">
                 <div>
                   <h2 className="text-2xl font-bold text-slate-900">
-                    Compare Variants
+                    Compare Economy / Balanced / Premium
                   </h2>
                   <p className="text-slate-600 mt-1">
                     Choose the itinerary that fits your style best
@@ -773,10 +957,10 @@ export default function ItineraryPage() {
                       >
                         <div className="text-center mb-4">
                           <h3 className="text-xl font-bold text-slate-900">
-                            {variant.name}
+                            {variantDisplayNames[variant.name]}
                           </h3>
                           <p className="text-3xl font-bold text-teal-600 mt-2">
-                            ₹{variant.total_cost.toLocaleString()}
+                            {formatCurrency(variant.total_cost, currencyCode)}
                           </p>
                           <p className="text-sm text-slate-500">total est.</p>
                         </div>
@@ -818,15 +1002,26 @@ function DayCard({
   day,
   tripId,
   index,
+  travelers,
+  currencyCode,
   isExpanded,
   onToggle,
+  budgetAllocation,
 }: {
   day: DayItinerary;
   tripId: string | number;
   index: number;
+  travelers: number;
+  currencyCode: string;
   isExpanded: boolean;
   onToggle: () => void;
+  budgetAllocation: DayBudgetAllocation;
 }) {
+  const dayActivityEstimate = day.activities.reduce(
+    (total, activity) => total + getActivityCostEstimate(activity, travelers, currencyCode).amount,
+    0,
+  );
+
   return (
     <motion.div
       className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow"
@@ -855,7 +1050,7 @@ function DayCard({
               </span>
               <span className="flex items-center gap-1">
                 <DollarSign className="h-3.5 w-3.5" />
-                Activity fees ₹{day.estimated_cost.toLocaleString('en-IN')}
+                {`Activity fee estimate ${formatCurrency(dayActivityEstimate, currencyCode)}`}
               </span>
             </div>
           </div>
@@ -878,6 +1073,17 @@ function DayCard({
             className="overflow-hidden"
           >
             <div className="px-5 pb-5">
+              <div className="mb-4 rounded-xl border border-teal-100 bg-teal-50/70 p-3 text-xs text-slate-700">
+                <p className="font-semibold text-teal-900">
+                  Day budget plan: {formatCurrency(budgetAllocation.total, currencyCode)}
+                </p>
+                <p className="mt-1">
+                  Transport {formatCurrency(budgetAllocation.transport, currencyCode)} · Stay {formatCurrency(budgetAllocation.accommodation, currencyCode)} · Meals {formatCurrency(budgetAllocation.meals, currencyCode)} · Activities {formatCurrency(budgetAllocation.activities, currencyCode)} · Buffer {formatCurrency(budgetAllocation.buffer, currencyCode)}
+                </p>
+                <p className="mt-1 text-slate-500">
+                  Suggested split of your trip budget; activity prices are planning estimates, not live quotes.
+                </p>
+              </div>
               <div className="mb-4 flex items-center justify-end">
                 <DayFeedback tripId={Number(tripId)} dayId={Number(day.id ?? day.day_number)} />
               </div>
@@ -885,6 +1091,7 @@ function DayCard({
               <div className="space-y-3">
                 {day.activities.map((activity, i) => {
                   const Icon = activityIcons[activity.type] || CircleDot;
+                  const activityEstimate = getActivityCostEstimate(activity, travelers, currencyCode);
                   return (
                     <motion.div
                       key={activity.id}
@@ -909,7 +1116,7 @@ function DayCard({
                             </p>
                           </div>
                           <span className="flex-shrink-0 text-sm font-semibold">
-                            ₹{activity.cost}
+                            {`Approx. ${formatCurrency(activityEstimate.amount, currencyCode)}`}
                           </span>
                         </div>
                         <div className="flex items-center gap-3 mt-2 text-xs opacity-70">
@@ -918,18 +1125,49 @@ function DayCard({
                             {activity.duration}
                           </span>
                           {activity.location && (
-                            <a
-                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${activity.location.lat},${activity.location.lng}`)}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label={`Open ${activity.location.name} in Google Maps`}
-                              className="flex items-center gap-1 hover:underline"
-                            >
-                              <MapPin className="h-3 w-3" />
-                              {activity.location.name}
-                            </a>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${activity.location.lat},${activity.location.lng}`)}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label={`Open ${activity.location.name} in Google Maps`}
+                                className="flex items-center gap-1 hover:underline"
+                              >
+                                <MapPin className="h-3 w-3" />
+                                {activity.location.name}
+                              </a>
+                              {activity.location.map_url && (
+                                <a href={activity.location.map_url} target="_blank" rel="noreferrer" className="hover:underline">
+                                  OpenStreetMap listing
+                                </a>
+                              )}
+                            </div>
                           )}
                         </div>
+                        {activity.location ? (
+                          <p className="mt-1 text-xs opacity-70">
+                            {[activity.location.category, activity.location.cuisine, activity.location.address].filter(Boolean).join(" · ")}
+                            {activity.location.opening_hours
+                              ? ` · Hours listed: ${activity.location.opening_hours}`
+                              : " · Hours not listed"}
+                            {activity.location.charge
+                              ? ` · Listed charge: ${activity.location.charge}`
+                              : activity.location.fee === "no"
+                                ? " · Listed as no fee"
+                                : activity.location.fee === "yes"
+                                  ? " · Fee applies; amount not listed"
+                                  : activity.location.fee
+                                    ? ` · Listed fee: ${activity.location.fee}`
+                                    : " · Fee not listed"}
+                            {activity.location.source ? ` · Source: ${activity.location.source}` : ""}
+                            {activity.location.checked_at
+                              ? ` · Listing checked: ${formatDateTime(activity.location.checked_at)}`
+                              : ""}
+                          </p>
+                        ) : null}
+                        <p className="mt-1 text-xs opacity-70">
+                          {activityEstimate.note}
+                        </p>
                       </div>
                     </motion.div>
                   );
@@ -943,25 +1181,44 @@ function DayCard({
                     <Utensils className="h-4 w-4" />
                     Meal Suggestions
                   </h4>
-                  <div className="space-y-1 text-sm text-amber-700">
-                    {day.meal_suggestions.breakfast && (
-                      <p>
-                        <span className="font-medium">Breakfast:</span>{' '}
-                        {day.meal_suggestions.breakfast}
-                      </p>
-                    )}
-                    {day.meal_suggestions.lunch && (
-                      <p>
-                        <span className="font-medium">Lunch:</span>{' '}
-                        {day.meal_suggestions.lunch}
-                      </p>
-                    )}
-                    {day.meal_suggestions.dinner && (
-                      <p>
-                        <span className="font-medium">Dinner:</span>{' '}
-                        {day.meal_suggestions.dinner}
-                      </p>
-                    )}
+                  <div className="space-y-3 text-sm text-amber-700">
+                    {(["breakfast", "lunch", "dinner"] as const).map((meal) => {
+                      const location = day.meal_suggestions[`${meal}_location`];
+                      const suggestion = day.meal_suggestions[meal];
+                      const label = meal[0].toUpperCase() + meal.slice(1);
+                      if (!suggestion) return null;
+
+                      return (
+                        <div key={meal}>
+                          <p>
+                            <span className="font-medium">{label}:</span> {suggestion}
+                          </p>
+                          {location ? (
+                            <div className="ml-4 mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${location.lat},${location.lng}`)}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-medium hover:underline"
+                              >
+                                {location.name} · Open in Maps
+                              </a>
+                              {location.map_url && (
+                                <a href={location.map_url} target="_blank" rel="noreferrer" className="hover:underline">
+                                  OpenStreetMap listing
+                                </a>
+                              )}
+                              {location.address && <span>{location.address}</span>}
+                              {location.cuisine && <span>Cuisine: {location.cuisine}</span>}
+                              {location.opening_hours && <span>Listed hours: {location.opening_hours}</span>}
+                              {location.checked_at && (
+                                <span>Listing checked: {formatDateTime(location.checked_at)}</span>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

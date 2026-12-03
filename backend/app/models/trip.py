@@ -13,9 +13,11 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.currencies import currency_code_for_destination
 from app.db.base import Base
 
 
@@ -95,6 +97,10 @@ class Trip(Base):
         overlaps="trip",
     )
 
+    @property
+    def currency_code(self) -> str:
+        return currency_code_for_destination(self.destination)
+
 
 class MultiCityLeg(Base):
     """Represent a leg within a multi-city trip."""
@@ -134,6 +140,29 @@ class ItineraryDay(Base):
 
     # Relationships
     trip: Mapped[Trip] = relationship("Trip", back_populates="itinerary_days")
+
+
+class TripBookingStatus(Base):
+    """User-reported booking outcome for an external travel provider."""
+
+    __tablename__ = "trip_booking_statuses"
+    __table_args__ = (
+        UniqueConstraint("trip_id", "provider", name="uq_trip_booking_status_provider"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trip_id: Mapped[int] = mapped_column(
+        ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
 
 
 class RefinementLog(Base):

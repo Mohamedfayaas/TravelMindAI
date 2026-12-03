@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { authAPI } from '@/services/api';
+import type { AuthActionResponse } from '@/services/api';
 import type { User } from '@/types';
 import toast from 'react-hot-toast';
 import { clearPrivateTripData } from '@/services/offline-trip-cache';
@@ -11,7 +12,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  signup: (email: string, password: string) => Promise<void>;
+  signup: (email: string, password: string) => Promise<AuthActionResponse>;
   logout: () => void;
 }
 
@@ -83,6 +84,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string) => {
     try {
       const response = await authAPI.login(email, password);
+      localStorage.setItem('token', response.access_token);
       const userData = await authAPI.getMe();
       if (!userData) {
         throw new Error('Unable to fetch user after login');
@@ -91,7 +93,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (previousUser && previousUser.id !== userData.id) {
         clearPrivateTripData(previousUser.id);
       }
-      localStorage.setItem('token', response.access_token);
       localStorage.setItem(CACHED_USER_KEY, JSON.stringify(userData));
       setToken(response.access_token);
       setUser(userData);
@@ -110,19 +111,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signup = useCallback(async (email: string, password: string) => {
     try {
       const response = await authAPI.signup(email, password);
-      const userData = await authAPI.getMe();
-      if (!userData) {
-        throw new Error('Unable to fetch user after signup');
-      }
-      const previousUser = readCachedUser();
-      if (previousUser && previousUser.id !== userData.id) {
-        clearPrivateTripData(previousUser.id);
-      }
-      localStorage.setItem('token', response.access_token);
-      localStorage.setItem(CACHED_USER_KEY, JSON.stringify(userData));
-      setToken(response.access_token);
-      setUser(userData);
-      toast.success('Account created successfully!');
+      toast.success(response.message);
+      return response;
     } catch (error) {
       const message = axios.isAxiosError(error)
         ? error.response?.data?.detail ?? error.message

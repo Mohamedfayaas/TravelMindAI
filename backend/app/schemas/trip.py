@@ -15,6 +15,15 @@ class ActivityLocation(BaseModel):
     lat: float
     lng: float
     name: str
+    category: Optional[str] = None
+    address: Optional[str] = None
+    cuisine: Optional[str] = None
+    opening_hours: Optional[str] = None
+    fee: Optional[str] = None
+    charge: Optional[str] = None
+    map_url: Optional[str] = None
+    source: Optional[str] = None
+    checked_at: Optional[str] = None
 
 
 class ActivityOut(BaseModel):
@@ -24,6 +33,8 @@ class ActivityOut(BaseModel):
     description: str
     type: ActivityType
     cost: int
+    cost_is_estimate: bool = False
+    cost_note: Optional[str] = None
     location: Optional[ActivityLocation] = None
     duration: str
 
@@ -34,6 +45,9 @@ class MealsOut(BaseModel):
     breakfast: Optional[str] = None
     lunch: Optional[str] = None
     dinner: Optional[str] = None
+    breakfast_location: Optional[ActivityLocation] = None
+    lunch_location: Optional[ActivityLocation] = None
+    dinner_location: Optional[ActivityLocation] = None
 
 
 # ── ItineraryDay ────────────────────────────────────────────────────
@@ -78,7 +92,7 @@ class TripBase(BaseModel):
     destination: str = Field(..., min_length=1, max_length=255)
     start_date: date
     end_date: date
-    budget: int = Field(..., ge=100, le=100_000)
+    budget: int = Field(..., ge=100, le=100_000_000)
     interests: List[str] = Field(default_factory=list, min_length=1)
     travelers: int = Field(default=1, ge=1, le=50)
 
@@ -93,8 +107,8 @@ class TripBase(BaseModel):
     @classmethod
     def end_after_start(cls, v: date, info) -> date:
         data = info.data
-        if "start_date" in data and v <= data["start_date"]:
-            raise ValueError("end_date must be after start_date")
+        if "start_date" in data and v < data["start_date"]:
+            raise ValueError("end_date cannot be before start_date")
         return v
 
 
@@ -120,6 +134,7 @@ class TripOut(BaseModel):
     start_date: date
     end_date: date
     budget: int
+    currency_code: str = "INR"
     interests: List[str]
     travelers: int
     status: TripStatus

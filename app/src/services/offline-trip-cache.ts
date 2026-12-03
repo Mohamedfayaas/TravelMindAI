@@ -1,7 +1,9 @@
 import type { Trip } from "@/types";
+import { clearTripJournalEntries } from "@/services/trip-journal";
 
 const OFFLINE_TRIP_PREFIX = "travelmind:offline-trip:";
 const REMINDER_PREFIX = "travelmind:trip-reminder:";
+const TRIP_ORGANIZER_PREFIX = "travelmind:trip-organizer:";
 
 function tripStorageKey(userId: string, tripId: string) {
   return `${OFFLINE_TRIP_PREFIX}${encodeURIComponent(userId)}:${tripId}`;
@@ -47,10 +49,14 @@ export function clearPrivateTripData(userId?: string) {
     ? [
         `${OFFLINE_TRIP_PREFIX}${encodeURIComponent(userId)}:`,
         `${REMINDER_PREFIX}${encodeURIComponent(userId)}:`,
+        `${TRIP_ORGANIZER_PREFIX}${encodeURIComponent(userId)}:`,
       ]
-    : [OFFLINE_TRIP_PREFIX, REMINDER_PREFIX];
+    : [OFFLINE_TRIP_PREFIX, REMINDER_PREFIX, TRIP_ORGANIZER_PREFIX];
   const keysToRemove = Object.keys(localStorage).filter((key) =>
     prefixes.some((prefix) => key.startsWith(prefix))
   );
   keysToRemove.forEach((key) => localStorage.removeItem(key));
+  void clearTripJournalEntries(userId).catch((error) => {
+    console.error("Could not clear private trip journal data.", error);
+  });
 }

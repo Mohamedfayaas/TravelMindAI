@@ -6,9 +6,14 @@ import { ProtectedRoute } from '@/components/ProtectedRoute';
 import LandingPage from '@/pages/LandingPage';
 import LoginPage from '@/pages/LoginPage';
 import SignupPage from '@/pages/SignupPage';
+import VerifyEmailPage from '@/pages/VerifyEmailPage';
+import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
+import ResetPasswordPage from '@/pages/ResetPasswordPage';
+import RestoreAccountPage from '@/pages/RestoreAccountPage';
 import DashboardPage from '@/pages/DashboardPage';
 import TripPlannerPage from '@/pages/TripPlannerPage';
 import ItineraryPage from '@/pages/ItineraryPage';
+import OfflineTripPage from '@/pages/OfflineTripPage';
 import PackingAssistantPage from '@/pages/PackingAssistantPage';
 import PreferencesPage from '@/pages/PreferencesPage';
 import AdminDashboardPage from '@/pages/AdminDashboardPage';
@@ -61,6 +66,10 @@ function App() {
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/signup" element={<SignupPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/restore-account" element={<RestoreAccountPage />} />
         <Route path="/shared/:token" element={<PublicTripPage />} />
 
         {/* Protected Routes */}
@@ -90,6 +99,16 @@ function App() {
             <ProtectedRoute>
               <AppLayout>
                 <ItineraryPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/offline-trip/:id"
+          element={
+            <ProtectedRoute>
+              <AppLayout>
+                <OfflineTripPage />
               </AppLayout>
             </ProtectedRoute>
           }

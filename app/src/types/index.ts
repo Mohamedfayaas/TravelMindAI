@@ -2,6 +2,7 @@ export interface User {
   id: string;
   email: string;
   role?: 'user' | 'admin';
+  is_email_verified?: boolean;
   name?: string;
   avatar?: string;
 }
@@ -19,6 +20,7 @@ export interface Trip {
   start_date: string;
   end_date: string;
   budget: number;
+  currency_code?: string;
   interests: string[];
   travelers: number;
   thumbnail?: string;
@@ -47,10 +49,21 @@ export interface Activity {
   description: string;
   type: 'sightseeing' | 'food' | 'adventure' | 'relaxation' | 'culture' | 'shopping' | 'transit';
   cost: number;
+  cost_is_estimate?: boolean;
+  cost_note?: string | null;
   location?: {
     lat: number;
     lng: number;
     name: string;
+    category?: string | null;
+    address?: string | null;
+    cuisine?: string | null;
+    opening_hours?: string | null;
+    fee?: string | null;
+    charge?: string | null;
+    map_url?: string | null;
+    source?: string | null;
+    checked_at?: string | null;
   };
   duration: string;
 }
@@ -59,6 +72,9 @@ export interface Meals {
   breakfast?: string;
   lunch?: string;
   dinner?: string;
+  breakfast_location?: Activity["location"];
+  lunch_location?: Activity["location"];
+  dinner_location?: Activity["location"];
 }
 
 export interface TripFormData {
@@ -74,6 +90,16 @@ export interface UserPreferences {
   dietary_restrictions: string[];
   travel_style: 'budget' | 'luxury' | 'adventure' | 'relaxed';
   preferred_pace: 'relaxed' | 'moderate' | 'packed';
+  experience_preferences: Array<
+    'local_food' | 'nature' | 'history' | 'architecture' | 'photography'
+    | 'hidden_gems' | 'wellness' | 'nightlife' | 'shopping'
+  >;
+  accessibility_needs: Array<
+    'low_walking' | 'step_free' | 'wheelchair_accessible'
+    | 'sensory_friendly' | 'senior_friendly' | 'family_friendly'
+  >;
+  preferred_transport: 'public_transit' | 'walking' | 'rideshare' | 'rental_car' | 'cycling' | 'mixed';
+  sustainability_priority: boolean;
 }
 
 export interface ChatMessage {

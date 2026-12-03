@@ -1,11 +1,12 @@
 """Road route estimates from the OSRM routing service."""
 from __future__ import annotations
 
-import os
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+
+from app.core.config import settings
 
 
 def build_google_maps_directions_url(stops: list[dict[str, Any]]) -> str:
@@ -44,9 +45,7 @@ async def get_driving_route(stops: list[dict[str, Any]]) -> dict[str, Any]:
             raise ValueError("A route stop has invalid coordinates")
         coordinates.append(f"{lon:.6f},{lat:.6f}")
 
-    base_url = os.getenv(
-        "OSRM_ROUTING_BASE_URL", "https://router.project-osrm.org"
-    ).rstrip("/")
+    base_url = settings.OSRM_ROUTING_BASE_URL.rstrip("/")
     url = f"{base_url}/route/v1/driving/{';'.join(coordinates)}"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:

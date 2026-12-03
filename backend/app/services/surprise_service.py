@@ -20,7 +20,13 @@ _SUGGESTIONS: Dict[str, List[str]] = {
 }
 
 
-async def pick_surprise_destination(budget: int | None = None, start_date: str | None = None, end_date: str | None = None, interests: List[str] | None = None) -> Dict:
+async def pick_surprise_destination(
+    budget: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    interests: List[str] | None = None,
+    preferences: Dict | None = None,
+) -> Dict:
     """Return a dict with `destination` and `reason`.
 
     Prefers AI suggestion when available; otherwise uses a heuristic.
@@ -30,8 +36,35 @@ async def pick_surprise_destination(budget: int | None = None, start_date: str |
     if ai.openai_client:
         try:
             system = "You are a travel concierge. Suggest a single surprising destination (city, country) in JSON: {\"destination\": \"City, Country\", \"reason\": \"short reason\"}."
-            interests_text = ",".join(interests) if interests else "general"
-            user = f"Budget: {budget or 'any'}. Dates: {start_date or 'any'} to {end_date or 'any'}. Interests: {interests_text}. Return only JSON."
+            interests_text = ", ".join(interests) if interests else "general"
+            profile_text = ""
+            if preferences:
+                profile_items = []
+                if preferences.get("travel_style"):
+                    profile_items.append(f"{preferences['travel_style']} travel style")
+                if preferences.get("preferred_pace"):
+                    profile_items.append(f"{preferences['preferred_pace']} pace")
+                profile_items.extend(
+                    str(item).replace("_", " ")
+                    for item in preferences.get("experience_preferences", [])
+                )
+                profile_items.extend(
+                    str(item).replace("_", " ")
+                    for item in preferences.get("accessibility_needs", [])
+                )
+                if preferences.get("preferred_transport"):
+                    profile_items.append(
+                        f"{str(preferences['preferred_transport']).replace('_', ' ')} transport"
+                    )
+                if preferences.get("sustainability_priority"):
+                    profile_items.append("sustainability priority")
+                profile_text = f" Saved travel profile: {', '.join(profile_items)}."
+            user = (
+                f"Budget: {budget or 'any'}. Dates: {start_date or 'any'} to {end_date or 'any'}. "
+                f"Interests: {interests_text}.{profile_text} Choose a destination that fits the "
+                "interests and saved profile; don't claim an accessibility feature is verified "
+                "without checking it. Return only JSON."
+            )
             content = await ai._call_llm(system, user, temperature=0.8, max_tokens=200)
             import json
 
@@ -44,12 +77,35 @@ async def pick_surprise_destination(budget: int | None = None, start_date: str |
 
     # Heuristic fallback: pick from interest buckets
     picks: List[str] = []
-    if interests:
-        for it in interests:
-            picks.extend(_SUGGESTIONS.get(it, []))
+    category_tokens = [str(interest).casefold() for interest in interests or []]
+    if preferences:
+        category_tokens.extend(
+            str(preference).casefold().replace("_", " ")
+            for preference in preferences.get("experience_preferences", [])
+        )
+
+    matched_categories = set()
+    for token in category_tokens:
+        if any(term in token for term in ("food", "cuisine", "culinary", "market")):
+            matched_categories.add("food")
+        elif any(term in token for term in ("beach", "island", "coast", "water")):
+            matched_categories.add("beach")
+        elif any(term in token for term in ("adventure", "nature", "wildlife", "outdoor")):
+            matched_categories.add("adventure")
+        elif any(term in token for term in ("culture", "history", "heritage", "architecture", "night")):
+            matched_categories.add("culture")
+    for category in matched_categories:
+        picks.extend(_SUGGESTIONS[category])
     if not picks:
         picks = _SUGGESTIONS["default"]
 
     dest = random.choice(picks)
-    reason = f"Matches interests {', '.join(interests)}" if interests else "A delightful surprise"
+    reason_parts = []
+    if interests:
+        reason_parts.append(f"interests {', '.join(interests)}")
+    if preferences and preferences.get("experience_preferences"):
+        reason_parts.append(
+            f"travel profile {', '.join(str(item).replace('_', ' ') for item in preferences['experience_preferences'])}"
+        )
+    reason = f"Matches {' and '.join(reason_parts)}" if reason_parts else "A delightful surprise"
     return {"destination": dest, "reason": reason}

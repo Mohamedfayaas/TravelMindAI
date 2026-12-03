@@ -1,6 +1,11 @@
 import { useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { getDueTripReminders, removeTripReminder } from "@/services/trip-reminders";
+import {
+  getDueTripReminders,
+  getDueWeatherReminders,
+  removeTripReminder,
+  removeWeatherReminder,
+} from "@/services/trip-reminders";
 
 export function TripReminderManager() {
   const { user } = useAuth();
@@ -23,6 +28,21 @@ export function TripReminderManager() {
           console.error("Could not display the trip reminder notification.", error);
         } finally {
           removeTripReminder(user.id, reminder.tripId);
+        }
+      });
+      getDueWeatherReminders(user.id).forEach((reminder) => {
+        try {
+          const notification = new Notification(
+            `${reminder.destination} weather heads-up`,
+            { body: reminder.alerts.join(" ") }
+          );
+          notification.onclick = () => {
+            window.location.assign(`/trip/${reminder.tripId}`);
+          };
+        } catch (error) {
+          console.error("Could not display the weather alert notification.", error);
+        } finally {
+          removeWeatherReminder(user.id, reminder.tripId, reminder.date);
         }
       });
     };

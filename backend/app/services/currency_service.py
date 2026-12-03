@@ -1,4 +1,4 @@
-"""Currency conversion service using exchangerate.host as a free provider.
+"""Currency conversion service using Frankfurter's public exchange-rate API.
 
 Provides conversion and rate lookup. Uses cache when available.
 """
@@ -37,7 +37,7 @@ async def get_rate(base: str, target: str) -> Optional[float]:
                 pass
 
     url = f"{settings.CURRENCY_API_URL}/latest"
-    params = {"base": base, "symbols": target}
+    params = {"from": base, "to": target}
     data = await _fetch(url, params)
     rate = data.get("rates", {}).get(target)
     if rate and cs and cs.available:

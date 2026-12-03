@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 interface RiskAnalysisCardProps {
   tripId: string;
+  onReadinessChange?: (alerts: string[] | null) => void;
 }
 
 interface RiskAnalysisResult {
@@ -18,6 +19,10 @@ interface RiskAnalysisResult {
   safety_meter: number;
   risk_factors: string[];
   suggested_actions: string[];
+  weather_alerts?: string[];
+  weather_forecast_alerts?: string[];
+  air_quality_index?: number | null;
+  air_quality_alerts?: string[];
   emergency_contacts: {
     police: string;
     ambulance: string;
@@ -25,7 +30,7 @@ interface RiskAnalysisResult {
   };
 }
 
-export function RiskAnalysisCard({ tripId }: RiskAnalysisCardProps) {
+export function RiskAnalysisCard({ tripId, onReadinessChange }: RiskAnalysisCardProps) {
   const [analysis, setAnalysis] = useState<RiskAnalysisResult | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -34,9 +39,19 @@ export function RiskAnalysisCard({ tripId }: RiskAnalysisCardProps) {
     const loadAnalysis = async () => {
       try {
         const data = await tripsAPI.getRiskAnalysis(tripId);
-        if (mounted) setAnalysis(data);
+        if (mounted) {
+          setAnalysis(data);
+          onReadinessChange?.([
+            ...(data.weather_forecast_alerts ?? []),
+            ...(data.weather_alerts ?? []),
+            ...(data.air_quality_alerts ?? []),
+          ]);
+        }
       } catch {
-        if (mounted) setAnalysis(null);
+        if (mounted) {
+          setAnalysis(null);
+          onReadinessChange?.(null);
+        }
       } finally {
         if (mounted) setLoading(false);
       }
@@ -45,7 +60,7 @@ export function RiskAnalysisCard({ tripId }: RiskAnalysisCardProps) {
     return () => {
       mounted = false;
     };
-  }, [tripId]);
+  }, [tripId, onReadinessChange]);
 
   if (loading) {
     return (
@@ -66,6 +81,11 @@ export function RiskAnalysisCard({ tripId }: RiskAnalysisCardProps) {
   if (!analysis) {
     return null;
   }
+
+  const hasEnvironmentalAlerts =
+    (analysis.weather_alerts?.length ?? 0) > 0 ||
+    (analysis.weather_forecast_alerts?.length ?? 0) > 0 ||
+    (analysis.air_quality_alerts?.length ?? 0) > 0;
 
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}>
@@ -97,6 +117,49 @@ export function RiskAnalysisCard({ tripId }: RiskAnalysisCardProps) {
               <Progress value={analysis.safety_meter} className="h-3 rounded-full" />
             </div>
           </div>
+
+          {hasEnvironmentalAlerts && (
+            <section
+              aria-label="Weather-aware itinerary alerts"
+              className="rounded-2xl border border-amber-200 bg-amber-50 p-4"
+            >
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-amber-950">
+                <AlertTriangle className="h-4 w-4 text-amber-700" />
+                Weather-aware itinerary alerts
+              </h3>
+              <div className="mt-3 space-y-3 text-sm text-amber-900">
+                {(analysis.weather_forecast_alerts?.length ?? 0) > 0 && (
+                  <div>
+                    <p className="font-medium">Forecast for your trip dates</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-5">
+                      {analysis.weather_forecast_alerts?.map((alert) => <li key={alert}>{alert}</li>)}
+                    </ul>
+                  </div>
+                )}
+                {(analysis.weather_alerts?.length ?? 0) > 0 && (
+                  <div>
+                    <p className="font-medium">Current conditions</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-5">
+                      {analysis.weather_alerts?.map((alert) => <li key={alert}>{alert}</li>)}
+                    </ul>
+                  </div>
+                )}
+                {(analysis.air_quality_alerts?.length ?? 0) > 0 && (
+                  <div>
+                    <p className="font-medium">
+                      Air quality{analysis.air_quality_index != null ? ` (AQI ${analysis.air_quality_index})` : ''}
+                    </p>
+                    <ul className="mt-1 list-disc space-y-1 pl-5">
+                      {analysis.air_quality_alerts?.map((alert) => <li key={alert}>{alert}</li>)}
+                    </ul>
+                  </div>
+                )}
+              </div>
+              <p className="mt-3 text-xs text-amber-800">
+                Forecast coverage is limited; verify conditions again near departure and keep indoor alternatives ready.
+              </p>
+            </section>
+          )}
 
           <div className="grid gap-3 md:grid-cols-2">
             <div className="rounded-2xl border border-slate-200 p-3">

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import date, timedelta
 from typing import Any, Dict, Optional
 
 from app.models.trip import Trip
@@ -56,6 +57,7 @@ class RiskAnalysisService:
         lat, lon = self._get_destination_coordinates(trip.destination)
         weather_risk = 0
         weather_alerts = []
+        weather_forecast_alerts = []
         air_quality_index = None
         air_quality_alerts = []
         
@@ -83,6 +85,26 @@ class RiskAnalysisService:
                     
             except Exception as e:
                 logger.warning(f"Failed to fetch weather data: {e}")
+
+            forecast_window_end = date.today() + timedelta(days=5)
+            if trip.start_date <= forecast_window_end and trip.end_date >= date.today():
+                try:
+                    forecast_data = await get_forecast(lat, lon, days=5)
+                    for forecast_day in forecast_data.get("normalized", []):
+                        forecast_date = date.fromisoformat(forecast_day["date"])
+                        precipitation = forecast_day.get("precipitation_mm")
+                        if (
+                            trip.start_date <= forecast_date <= trip.end_date
+                            and isinstance(precipitation, (int, float))
+                            and precipitation >= 10
+                        ):
+                            weather_forecast_alerts.append(
+                                f"Heavy rain forecast for {forecast_date.isoformat()} "
+                                f"(about {precipitation:.0f} mm). Consider moving outdoor activities indoors."
+                            )
+                    weather_risk += min(5 * len(weather_forecast_alerts), 15)
+                except Exception as e:
+                    logger.warning("Failed to fetch trip-date weather forecast: %s", e)
         
         # Fetch air quality data if we have coordinates
         if lat and lon:
@@ -120,6 +142,7 @@ class RiskAnalysisService:
         base_result["weather_risk_score"] = weather_risk
         base_result["air_quality_index"] = air_quality_index
         base_result["weather_alerts"] = weather_alerts
+        base_result["weather_forecast_alerts"] = weather_forecast_alerts
         base_result["air_quality_alerts"] = air_quality_alerts
         
         # Adjust overall risk score with weather factors
@@ -130,10 +153,15 @@ class RiskAnalysisService:
         base_result["safety_meter"] = max(0, 100 - adjusted_risk)
         
         # Update summary with weather/air quality info
-        if weather_alerts or air_quality_alerts:
+        if weather_alerts or weather_forecast_alerts or air_quality_alerts:
             base_result["summary"] = (
                 f"This trip has a {base_result['risk_level'].lower()} risk profile (score: {adjusted_risk}). "
                 f"Weather and air quality factors may require additional preparation."
+            )
+        if weather_forecast_alerts:
+            base_result["suggested_actions"].insert(
+                0,
+                "Keep indoor alternatives ready for outdoor activities on rainy forecast dates.",
             )
         
         return base_result
@@ -203,6 +231,7 @@ class RiskAnalysisService:
             "weather_risk_score": 0,
             "air_quality_index": None,
             "weather_alerts": [],
+            "weather_forecast_alerts": [],
             "air_quality_alerts": [],
         }
 

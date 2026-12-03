@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Spinner } from '@/components/ui/spinner';
 import { TravelLogoMark } from '@/components/TravelLogoMark';
-import { Mail, Lock, User, ArrowRight } from 'lucide-react';
+import { Mail, Lock, User, ArrowRight, Eye, EyeOff } from 'lucide-react';
 
 export default function SignupPage() {
   const navigate = useNavigate();
@@ -17,6 +17,8 @@ export default function SignupPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [errors, setErrors] = useState<{
     name?: string;
@@ -34,7 +36,7 @@ export default function SignupPage() {
     if (!email) newErrors.email = 'Email is required';
     else if (!/\S+@\S+\.\S+/.test(email)) newErrors.email = 'Invalid email format';
     if (!password) newErrors.password = 'Password is required';
-    else if (password.length < 4) newErrors.password = 'Password must be at least 4 characters';
+    else if (password.length < 8) newErrors.password = 'Password must be at least 8 characters';
     if (password !== confirmPassword) newErrors.confirmPassword = 'Passwords do not match';
     if (!agreed) newErrors.agreed = 'You must agree to the terms';
     setErrors(newErrors);
@@ -48,8 +50,10 @@ export default function SignupPage() {
     setErrors((prev) => ({ ...prev, general: undefined }));
 
     try {
-      await signup(email, password);
-      navigate('/dashboard');
+      const response = await signup(email, password);
+      navigate(`/verify-email?email=${encodeURIComponent(email)}`, {
+        state: { debugActionUrl: response.debug_action_url },
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Signup failed';
       setErrors((prev) => ({ ...prev, general: message }));
@@ -140,14 +144,22 @@ export default function SignupPage() {
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <Input
                   id="password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   placeholder="Create a password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`pl-10 h-12 rounded-xl border-slate-200 focus:border-teal-500 focus:ring-teal-500/20 ${
+                  className={`pl-10 pr-10 h-12 rounded-xl border-slate-200 focus:border-teal-500 focus:ring-teal-500/20 ${
                     errors.password ? 'border-red-300' : ''
                   }`}
                 />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((shown) => !shown)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
               {errors.password && (
                 <p className="text-red-500 text-sm">{errors.password}</p>
@@ -165,14 +177,22 @@ export default function SignupPage() {
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <Input
                   id="confirmPassword"
-                  type="password"
+                  type={showConfirmPassword ? 'text' : 'password'}
                   placeholder="Confirm your password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className={`pl-10 h-12 rounded-xl border-slate-200 focus:border-teal-500 focus:ring-teal-500/20 ${
+                  className={`pl-10 pr-10 h-12 rounded-xl border-slate-200 focus:border-teal-500 focus:ring-teal-500/20 ${
                     errors.confirmPassword ? 'border-red-300' : ''
                   }`}
                 />
+                <button
+                  type="button"
+                  aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowConfirmPassword((shown) => !shown)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
               {errors.confirmPassword && (
                 <p className="text-red-500 text-sm">

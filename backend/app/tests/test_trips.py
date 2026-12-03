@@ -8,6 +8,7 @@ import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 
 from app.main import app
+from app.tests.conftest import signup_verified
 
 
 @pytest_asyncio.fixture
@@ -20,12 +21,7 @@ async def client():
 @pytest_asyncio.fixture
 async def auth_client(client):
     """Authenticated client with a test user."""
-    resp = await client.post("/api/auth/signup", json={
-        "email": "triptest@example.com",
-        "password": "testpass123",
-    })
-    assert resp.status_code == 201
-    token = resp.json()["access_token"]
+    token = await signup_verified(client, "triptest@example.com", "testpass123")
     client.headers["Authorization"] = f"Bearer {token}"
     return client
 
@@ -140,6 +136,37 @@ async def test_generate_trip_success(mock_generate, auth_client, mock_ai_respons
 
 
 @pytest.mark.asyncio
+@patch("app.api.routes.trips.AIService.generate_itinerary", new_callable=AsyncMock)
+async def test_generate_trip_passes_saved_preferences_to_itinerary(mock_generate, auth_client, mock_ai_response):
+    from app.schemas.ai import AIItineraryResponse
+    mock_generate.return_value = AIItineraryResponse.model_validate(mock_ai_response)
+    preferences = {
+        "travel_style": "relaxed",
+        "preferred_pace": "relaxed",
+        "dietary_restrictions": ["vegetarian"],
+        "experience_preferences": ["nature", "local_food"],
+        "accessibility_needs": ["low_walking"],
+        "preferred_transport": "public_transit",
+        "sustainability_priority": True,
+    }
+
+    saved = await auth_client.put("/api/user/preferences", json=preferences)
+    assert saved.status_code == 200
+
+    response = await auth_client.post("/api/trips/generate", json={
+        "destination": "Preference Test City",
+        "start_date": "2024-08-01",
+        "end_date": "2024-08-02",
+        "budget": 1000,
+        "interests": ["sightseeing"],
+        "travelers": 2,
+    })
+
+    assert response.status_code == 201
+    assert mock_generate.await_args.kwargs["preferences"] == preferences
+
+
+@pytest.mark.asyncio
 async def test_generate_trip_invalid_dates(auth_client):
     resp = await auth_client.post("/api/trips/generate", json={
         "destination": "Paris",
@@ -150,6 +177,21 @@ async def test_generate_trip_invalid_dates(auth_client):
         "travelers": 1,
     })
     assert resp.status_code == 422
+
+
+def test_trip_create_accepts_a_single_day_trip():
+    from app.schemas.trip import TripCreate
+
+    trip = TripCreate(
+        destination="Paris",
+        start_date="2026-12-10",
+        end_date="2026-12-10",
+        budget=1000,
+        interests=["culture"],
+        travelers=1,
+    )
+
+    assert trip.start_date == trip.end_date
 
 
 @pytest.mark.asyncio
@@ -258,18 +300,10 @@ async def test_delete_trip(mock_generate, auth_client, mock_ai_response):
 async def test_trip_ownership(client):
     """Test that users cannot access other users' trips."""
     # Create user A
-    resp_a = await client.post("/api/auth/signup", json={
-        "email": "usera@example.com",
-        "password": "pass123",
-    })
-    token_a = resp_a.json()["access_token"]
+    token_a = await signup_verified(client, "usera@example.com", "pass12345")
 
     # Create user B
-    resp_b = await client.post("/api/auth/signup", json={
-        "email": "userb@example.com",
-        "password": "pass123",
-    })
-    token_b = resp_b.json()["access_token"]
+    token_b = await signup_verified(client, "userb@example.com", "pass12345")
 
     # Mock and generate trip for user A
     with patch("app.api.routes.trips.AIService.generate_itinerary", new_callable=AsyncMock) as mock_gen:

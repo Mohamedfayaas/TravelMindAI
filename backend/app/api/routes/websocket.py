@@ -78,6 +78,10 @@ async def _get_user_preferences(db: AsyncSession, user_id: int) -> Optional[dict
         "travel_style": prefs.travel_style.value if prefs.travel_style else None,
         "preferred_pace": prefs.preferred_pace.value if prefs.preferred_pace else None,
         "dietary_restrictions": json.loads(prefs.dietary_restrictions) if prefs.dietary_restrictions else [],
+        "experience_preferences": json.loads(prefs.experience_preferences) if prefs.experience_preferences else [],
+        "accessibility_needs": json.loads(prefs.accessibility_needs) if prefs.accessibility_needs else [],
+        "preferred_transport": prefs.preferred_transport,
+        "sustainability_priority": prefs.sustainability_priority,
     }
 
 

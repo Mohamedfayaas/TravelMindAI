@@ -153,6 +153,7 @@ async def view_public_trip(
         start_date=trip.start_date.isoformat(),
         end_date=trip.end_date.isoformat(),
         budget=trip.budget,
+        currency_code=trip.currency_code,
         interests=interests,
         travelers=trip.travelers,
         itinerary_days=days_dict,

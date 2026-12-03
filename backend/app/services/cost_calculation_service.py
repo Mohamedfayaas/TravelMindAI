@@ -1,8 +1,4 @@
-"""Cost calculation service for AI API usage tracking.
-
-Supports OpenAI pricing models (GPT-4, GPT-3.5-turbo, etc.)
-Extensible for other AI providers.
-"""
+"""Cost calculation service for AI API usage tracking."""
 from __future__ import annotations
 
 import logging
@@ -28,6 +24,19 @@ OPENAI_PRICING = {
     "gpt-3.5-turbo": {
         "input": 0.0005,
         "output": 0.0015,
+    },
+}
+
+# Gemini API standard text pricing per 1M tokens in USD.
+# Source: https://ai.google.dev/gemini-api/docs/pricing
+GEMINI_PRICING = {
+    "gemini-2.0-flash": {
+        "input": 0.10,
+        "output": 0.40,
+    },
+    "gemini-2.5-flash-lite": {
+        "input": 0.10,
+        "output": 0.40,
     },
 }
 
@@ -89,9 +98,28 @@ class CostCalculationService:
                 model, input_tokens, output_tokens
             )
         elif provider == "gemini":
-            # TODO: Add Gemini pricing when integrated
-            logger.warning("Gemini cost calculation not yet implemented. Returning 0.")
-            return 0.0
+            normalized_model = model.removeprefix("models/").lower()
+            pricing = GEMINI_PRICING.get(normalized_model)
+            if not pricing:
+                logger.warning(
+                    "Gemini pricing is unavailable for model %s; reporting zero "
+                    "rather than applying an unrelated model's rate.",
+                    model,
+                )
+                return 0.0
+
+            total_cost = (
+                input_tokens * pricing["input"] / 1_000_000
+                + output_tokens * pricing["output"] / 1_000_000
+            )
+            logger.debug(
+                "Gemini cost estimate: model=%s, input=%s, output=%s, cost=$%.8f",
+                model,
+                input_tokens,
+                output_tokens,
+                total_cost,
+            )
+            return total_cost
         else:
             logger.warning(f"Unknown provider: {provider}. Returning 0.")
             return 0.0

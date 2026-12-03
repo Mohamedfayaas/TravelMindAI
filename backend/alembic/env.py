@@ -19,6 +19,7 @@ from app.models.tracking import *  # noqa: F401, F403
 from app.models.sharing import *  # noqa: F401, F403
 from app.models.packing import *  # noqa: F401, F403
 from app.models.feedback import *  # noqa: F401, F403
+from app.models.transport_status import *  # noqa: F401, F403
 
 # ── Config ──────────────────────────────────────────────────────────
 

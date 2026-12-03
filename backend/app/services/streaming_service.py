@@ -14,7 +14,7 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
 
 from app.core.config import settings
-from app.schemas.ai import AIItineraryDay, AIItineraryResponse
+from app.schemas.ai import AIItineraryResponse
 from app.services.ai_service import AIService
 
 logger = logging.getLogger(__name__)
@@ -32,16 +32,16 @@ ITINERARY_SYSTEM_PROMPT = """You are an expert travel planner AI. Your task is t
 
 RULES:
 1. Return ONLY valid JSON matching the exact schema provided
-2. Every day must have 3-6 activities with realistic times (HH:MM format)
+2. Plan 2-6 activities per day with realistic times (HH:MM format); follow the user's preferred pace and reduce the daily load for accessibility needs
 3. Activities should be diverse and match the user's interests
 4. Include meal suggestions for each day
-5. Costs should be realistic estimates in INR
-6. Spread activities logically across the day (9:00 to 21:00)
-7. Include the destination's most popular attractions AND hidden gems
-8. Consider walking/transit time between locations
-9. Make descriptions engaging and specific (not generic)
-10. Use distinct named places and activities across the whole trip; never repeat a venue, activity title, or generic placeholder on another day
-11. Keep each day's stops geographically compact, allow realistic meal and transit breaks, and do not invent opening hours, entry fees, or coordinates
+5. Treat the budget as the total for the whole traveler group and plan within the suggested allocation in the user request
+6. Costs should be realistic estimates in the destination's local currency; do not mark unknown fees as free
+7. Spread activities logically across the day (9:00 to 21:00) with time for meals, rest, and travel
+8. Use real named places for this destination; prefer supplied OpenStreetMap places when available
+9. Include varied activities and specific meal suggestions that fit the destination
+10. Use distinct named places and activities across the whole trip; never repeat a venue, title, or generic placeholder on another day
+11. Keep each day's stops geographically compact and do not invent opening hours, entry fees, or coordinates
 
 OUTPUT FORMAT: Return a JSON object with a "days" array. Each day must have:
 - day (int): Day number
@@ -76,36 +76,19 @@ class StreamingItineraryService:
         interests: List[str],
         travelers: int,
         preferences: Optional[Dict[str, Any]] = None,
+        nearby_places: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """Build the user prompt for itinerary generation."""
-        num_days = (end_date - start_date).days + 1
-
-        prompt_parts = [
-            f"Create a {num_days}-day itinerary for {destination}.",
-            f"Dates: {start_date} to {end_date}",
-            f"Budget: ₹{budget} total for {travelers} traveler(s)",
-            f"Interests: {', '.join(interests)}",
-            f"Number of days: {num_days}",
-        ]
-
-        if preferences:
-            if preferences.get("travel_style"):
-                prompt_parts.append(f"Travel style: {preferences['travel_style']}")
-            if preferences.get("preferred_pace"):
-                prompt_parts.append(f"Preferred pace: {preferences['preferred_pace']}")
-            if preferences.get("dietary_restrictions"):
-                restrictions = preferences["dietary_restrictions"]
-                if restrictions:
-                    prompt_parts.append(f"Dietary restrictions: {', '.join(restrictions)}")
-
-        prompt_parts.append(
-            "\nGenerate a complete day-by-day itinerary with named, destination-specific places. "
-            "Do not repeat an activity title or venue on another day; avoid generic placeholders "
-            "such as 'orientation walk', 'local food stop', or 'interest focus'. Keep each day's "
-            "route geographically compact and include realistic meal, rest, and transit breaks. "
-            "Do not invent opening hours, entry fees, or uncertain coordinates."
+        return AIService()._build_generation_prompt(
+            destination,
+            start_date,
+            end_date,
+            budget,
+            interests,
+            travelers,
+            preferences,
+            nearby_places,
         )
-        return "\n".join(prompt_parts)
 
     async def stream_itinerary_generation(
         self,
@@ -129,8 +112,17 @@ class StreamingItineraryService:
             - summary (if type="complete"): generation summary
             - error (if type="error"): error message
         """
+        ai_service = AIService()
+        nearby_places = await ai_service._fetch_nearby_places(destination)
         user_prompt = self._build_generation_prompt(
-            destination, start_date, end_date, budget, interests, travelers, preferences
+            destination,
+            start_date,
+            end_date,
+            budget,
+            interests,
+            travelers,
+            preferences,
+            nearby_places,
         )
 
         missing_provider_key = (
@@ -139,15 +131,41 @@ class StreamingItineraryService:
             self.provider == "gemini" and not settings.GEMINI_API_KEY
         )
         if missing_provider_key:
-            fallback, used_mapped_places = await AIService().build_realistic_fallback_itinerary(
-                destination=destination,
-                start_date=start_date,
-                end_date=end_date,
-                budget=budget,
-                interests=interests,
-                travelers=travelers,
-                preferences=preferences,
-            )
+            if nearby_places:
+                try:
+                    fallback, used_mapped_places = await ai_service.build_realistic_fallback_itinerary(
+                        destination=destination,
+                        start_date=start_date,
+                        end_date=end_date,
+                        budget=budget,
+                        interests=interests,
+                        travelers=travelers,
+                        preferences=preferences,
+                        nearby_places=nearby_places,
+                    )
+                except ValueError:
+                    fallback = ai_service.build_fallback_itinerary(
+                        destination=destination,
+                        start_date=start_date,
+                        end_date=end_date,
+                        budget=budget,
+                        interests=interests,
+                        travelers=travelers,
+                        preferences=preferences,
+                        nearby_places=nearby_places,
+                    )
+                    used_mapped_places = True
+            else:
+                fallback = ai_service.build_fallback_itinerary(
+                    destination=destination,
+                    start_date=start_date,
+                    end_date=end_date,
+                    budget=budget,
+                    interests=interests,
+                    travelers=travelers,
+                    preferences=preferences,
+                )
+                used_mapped_places = False
             for index, day in enumerate(fallback.days, start=1):
                 yield {
                     "type": "day",
@@ -162,8 +180,9 @@ class StreamingItineraryService:
                 "output_tokens": None,
                 "fallback": True,
                 "fallback_notice": (
-                    "AI is unavailable. Distinct stops use nearby OpenStreetMap listings; "
-                    "confirm venue hours, fees, and travel times before visiting."
+                    "AI is unavailable. The starter plan uses available nearby OpenStreetMap "
+                    "listings alongside general ideas; confirm venues, hours, fees, and routes "
+                    "before visiting."
                     if used_mapped_places
                     else "AI is unavailable and nearby mapped places could not be loaded. "
                     "This varied starter plan uses general ideas, not verified venue listings; "
@@ -193,7 +212,6 @@ class StreamingItineraryService:
                 )
                 content = ""
                 usage = None
-                emitted_day_numbers = set()
 
                 async for chunk in stream:
                     if chunk.usage:
@@ -210,51 +228,6 @@ class StreamingItineraryService:
                         continue
 
                     content += delta
-                    if '"days"' not in content:
-                        continue
-
-                    array_start = content.find("[", content.find('"days"'))
-                    if array_start < 0:
-                        continue
-
-                    brace_depth = 0
-                    object_start = None
-                    in_string = False
-                    escaped = False
-
-                    for index in range(array_start + 1, len(content)):
-                        char = content[index]
-                        if in_string:
-                            if escaped:
-                                escaped = False
-                            elif char == "\\":
-                                escaped = True
-                            elif char == '"':
-                                in_string = False
-                            continue
-                        if char == '"':
-                            in_string = True
-                        elif char == "{":
-                            if brace_depth == 0:
-                                object_start = index
-                            brace_depth += 1
-                        elif char == "}":
-                            brace_depth -= 1
-                            if brace_depth == 0 and object_start is not None:
-                                try:
-                                    day_data = json.loads(content[object_start:index + 1])
-                                    day_response = AIItineraryDay.model_validate(day_data)
-                                    day_number = day_response.day
-                                    if day_number not in emitted_day_numbers:
-                                        emitted_day_numbers.add(day_number)
-                                        yield {
-                                            "type": "day",
-                                            "day_number": day_number,
-                                            "day": day_response.model_dump(),
-                                        }
-                                except Exception:
-                                    pass
-                                object_start = None
             elif self.provider == "gemini":
                 if not settings.GEMINI_API_KEY:
                     raise RuntimeError("Gemini API key is not configured")
@@ -305,20 +278,68 @@ class StreamingItineraryService:
 
             try:
                 full_response = AIItineraryResponse.model_validate(data)
-            except Exception as e:
+                ai_service._ensure_unique_activity_stops(full_response)
+                ai_service._ensure_mapped_activity_stops(full_response, nearby_places)
+                ai_service._attach_mapped_locations(
+                    full_response,
+                    nearby_places,
+                    budget=budget,
+                    travelers=travelers,
+                )
+                ai_service._ensure_mapped_meals(full_response)
+                ai_service._ensure_budget_fit(
+                    full_response,
+                    budget,
+                    (end_date - start_date).days + 1,
+                )
+            except Exception as exc:
+                logger.warning("Streaming AI output was not realistic enough: %s", exc)
+                try:
+                    fallback, used_mapped_places = await ai_service.build_realistic_fallback_itinerary(
+                        destination=destination,
+                        start_date=start_date,
+                        end_date=end_date,
+                        budget=budget,
+                        interests=interests,
+                        travelers=travelers,
+                        preferences=preferences,
+                        nearby_places=nearby_places,
+                    )
+                except ValueError as fallback_error:
+                    yield {
+                        "type": "error",
+                        "error": str(fallback_error),
+                    }
+                    return
+                for index, day in enumerate(fallback.days, start=1):
+                    yield {
+                        "type": "day",
+                        "day_number": index,
+                        "day": day.model_dump(),
+                    }
                 yield {
-                    "type": "error",
-                    "error": f"Validation failed: {str(e)[:200]}",
+                    "type": "complete",
+                    "summary": f"Created a grounded {len(fallback.days)}-day itinerary",
+                    "tokens_used": usage.total_tokens if usage else None,
+                    "input_tokens": usage.input_tokens if usage else None,
+                    "output_tokens": usage.output_tokens if usage else None,
+                    "fallback": True,
+                    "fallback_notice": (
+                        "The AI plan repeated generic activities or exceeded the activity budget. "
+                        "This itinerary uses distinct nearby OpenStreetMap places; confirm venue hours, fees, and travel times."
+                        if used_mapped_places
+                        else "The AI plan did not meet the itinerary quality or budget checks. "
+                        "This starter plan uses general ideas because mapped venues were unavailable."
+                    ),
                 }
                 return
 
-            if self.provider != "openai":
-                for i, day in enumerate(full_response.days, start=1):
-                    yield {
-                        "type": "day",
-                        "day_number": i,
-                        "day": day.model_dump(),
-                    }
+            for index, day in enumerate(full_response.days, start=1):
+                yield {
+                    "type": "day",
+                    "day_number": index,
+                    "day": day.model_dump(),
+                }
 
             yield {
                 "type": "complete",

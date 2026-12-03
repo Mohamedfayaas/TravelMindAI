@@ -79,6 +79,11 @@ async def get_current_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+    if user.deletion_requested_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account deletion is pending. Restore your account using the recovery email link.",
+        )
 
     return user
 

@@ -72,6 +72,10 @@ async def _get_user_preferences(
         "travel_style": prefs.travel_style.value if prefs.travel_style else None,
         "preferred_pace": prefs.preferred_pace.value if prefs.preferred_pace else None,
         "dietary_restrictions": json.loads(prefs.dietary_restrictions) if prefs.dietary_restrictions else [],
+        "experience_preferences": json.loads(prefs.experience_preferences) if prefs.experience_preferences else [],
+        "accessibility_needs": json.loads(prefs.accessibility_needs) if prefs.accessibility_needs else [],
+        "preferred_transport": prefs.preferred_transport,
+        "sustainability_priority": prefs.sustainability_priority,
     }
 
 
@@ -112,6 +116,7 @@ async def _trip_to_detail(
         start_date=trip.start_date,
         end_date=trip.end_date,
         budget=trip.budget,
+        currency_code=trip.currency_code,
         interests=trip.interests if isinstance(trip.interests, list) else json.loads(trip.interests or "[]"),
         travelers=trip.travelers,
         status=trip.status,
@@ -158,7 +163,8 @@ async def generate_trip(
                 headers={"Retry-After": str(retry_after)},
             )
 
-    # Check cache for identical request
+    # Preferences change itinerary content, so they must be included in cache lookup.
+    preferences = await _get_user_preferences(db, current_user.id)
     if cache:
         cached = cache.get_cached_itinerary(
             data.destination,
@@ -167,14 +173,12 @@ async def generate_trip(
             data.budget,
             data.interests,
             data.travelers,
+            preferences,
         )
         if cached:
             logger.info(f"Cache hit for trip generation: {data.destination}")
             # Reconstruct from cache but save as new trip
             return await _save_cached_itinerary(cached, data, current_user, db)
-
-    # Fetch user preferences for personalization
-    preferences = await _get_user_preferences(db, current_user.id)
 
     # Get the active prompt version
     prompt_version_result = await db.execute(
@@ -276,6 +280,7 @@ async def generate_trip(
             data.interests,
             data.travelers,
             cache_data,
+            preferences=preferences,
         )
 
     return await _trip_to_detail(trip, db)
@@ -355,6 +360,7 @@ async def list_trips(
             start_date=trip.start_date,
             end_date=trip.end_date,
             budget=trip.budget,
+            currency_code=trip.currency_code,
             interests=trip.interests if isinstance(trip.interests, list) else json.loads(trip.interests or "[]"),
             travelers=trip.travelers,
             status=trip.status,

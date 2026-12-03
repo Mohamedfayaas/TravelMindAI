@@ -5,13 +5,19 @@
  * Shows a form for trip parameters and displays days as they're generated.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useTripStream, type TripGenerationParams } from "@/hooks/use-trip-stream";
 import { AlertCircle, Loader2 } from "lucide-react";
+import {
+  formatCurrency,
+  getBudgetProfile,
+  getCurrencyCode,
+  getCurrencyName,
+} from "@/services/destination-currency";
 
 interface StreamingTripPlannerProps {
   onTripComplete?: (tripData: any) => void;
@@ -29,6 +35,15 @@ export function StreamingTripPlanner({
     interests: ["culture", "food", "art"],
     travelers: 2,
   });
+  const currencyCode = getCurrencyCode(formData.destination);
+  const budgetProfile = getBudgetProfile(currencyCode);
+  const previousCurrency = useRef(currencyCode);
+
+  useEffect(() => {
+    if (previousCurrency.current === currencyCode) return;
+    previousCurrency.current = currencyCode;
+    setFormData((previous) => ({ ...previous, budget: budgetProfile.defaultBudget }));
+  }, [budgetProfile.defaultBudget, currencyCode]);
 
   const handleStartGeneration = async () => {
     await startGeneration({
@@ -75,7 +90,7 @@ export function StreamingTripPlanner({
                   {item.day.activities.length} activities
                 </p>
                 <p className="text-sm font-medium">
-                  Estimated: ₹{item.day.estimated_cost}
+                  Estimated: {formatCurrency(item.day.estimated_cost, currencyCode)}
                 </p>
 
                 {/* Activities preview */}
@@ -155,15 +170,21 @@ export function StreamingTripPlanner({
           </div>
 
           <div>
-            <Label htmlFor="budget">Budget (₹)</Label>
+            <Label htmlFor="budget">Budget · {currencyCode} ({getCurrencyName(currencyCode)})</Label>
             <Input
               id="budget"
               type="number"
+              min={budgetProfile.min}
+              max={budgetProfile.max}
+              step={budgetProfile.step}
               value={formData.budget}
               onChange={(e) =>
                 setFormData({
                   ...formData,
-                  budget: parseInt(e.target.value) || 0,
+                  budget: Math.max(budgetProfile.min, Math.min(
+                    budgetProfile.max,
+                    parseInt(e.target.value) || budgetProfile.min,
+                  )),
                 })
               }
             />

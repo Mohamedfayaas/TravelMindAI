@@ -78,11 +78,16 @@ class CacheService:
         budget: int,
         interests: list,
         travelers: int,
+        preferences: Optional[dict] = None,
     ) -> str:
         """Deterministic cache key for trip generation parameters."""
-        params = f"{destination}:{start_date}:{end_date}:{budget}:{','.join(sorted(interests))}:{travelers}"
+        preference_key = json.dumps(preferences or {}, sort_keys=True, separators=(",", ":"))
+        params = (
+            f"{destination}:{start_date}:{end_date}:{budget}:"
+            f"{','.join(sorted(interests))}:{travelers}:{preference_key}"
+        )
         hash_val = hashlib.sha256(params.encode()).hexdigest()[:16]
-        return f"trip_gen:{hash_val}"
+        return f"trip_gen:v3:{hash_val}"
 
     def get_cached_itinerary(
         self,
@@ -92,9 +97,10 @@ class CacheService:
         budget: int,
         interests: list,
         travelers: int,
+        preferences: Optional[dict] = None,
     ) -> Optional[dict]:
         key = self._trip_cache_key(
-            destination, start_date, end_date, budget, interests, travelers
+            destination, start_date, end_date, budget, interests, travelers, preferences
         )
         cached = self.get(key)
         if cached:
@@ -114,9 +120,10 @@ class CacheService:
         travelers: int,
         data: dict,
         ttl_seconds: int = 86400,
+        preferences: Optional[dict] = None,
     ) -> bool:
         key = self._trip_cache_key(
-            destination, start_date, end_date, budget, interests, travelers
+            destination, start_date, end_date, budget, interests, travelers, preferences
         )
         try:
             return self.set(key, json.dumps(data), ttl_seconds)

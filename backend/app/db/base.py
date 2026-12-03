@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy import event
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import settings
@@ -25,9 +26,16 @@ engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.DEBUG and settings.ENVIRONMENT == "development",
     future=True,
-    # SQLite-specific: required for foreign key support
-    connect_args={"check_same_thread": False} if settings.is_sqlite else {},
+    # SQLite-specific: avoid thread affinity and allow transient write locks to clear.
+    connect_args={"check_same_thread": False, "timeout": 30} if settings.is_sqlite else {},
 )
+
+if settings.is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 # ── Session Factory ─────────────────────────────────────────────────
 

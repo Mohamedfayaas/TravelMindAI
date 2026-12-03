@@ -12,6 +12,7 @@ from app.services.maps_service import geocode
 _OVERPASS_ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.nchc.org.tw/api/interpreter",
 )
 
 
@@ -123,12 +124,20 @@ out center tags;"""
                         "id": f"{element.get('type')}/{element.get('id')}",
                         "name": name,
                         "category": _activity_category(tags),
+                        "address": tags.get("addr:full")
+                        or ", ".join(
+                            str(tags[key]).strip()
+                            for key in ("addr:housenumber", "addr:street", "addr:suburb", "addr:city", "addr:postcode")
+                            if tags.get(key)
+                        )
+                        or None,
                         "lat": float(lat),
                         "lon": float(lon),
                         "distance_meters": _distance_meters(
                             latitude, longitude, float(lat), float(lon)
                         ),
                         "opening_hours": tags.get("opening_hours"),
+                        "cuisine": tags.get("cuisine"),
                         "fee": tags.get("fee"),
                         "charge": tags.get("charge"),
                         "checked_at": checked_at,
@@ -138,7 +147,34 @@ out center tags;"""
                     }
                 )
 
-            return sorted(activities, key=lambda activity: activity["distance_meters"])[:30]
+            landmark_categories = {
+                "Tourist attraction",
+                "Historic site",
+                "Museum",
+                "Art gallery",
+                "Place of worship",
+                "Nature reserve",
+                "Park",
+                "Theme park",
+            }
+            landmarks = sorted(
+                (activity for activity in activities if activity["category"] in landmark_categories),
+                key=lambda activity: activity["distance_meters"],
+            )
+            food_categories = {"Restaurant", "Cafe", "Street food", "Food court", "Local market"}
+            food_places = sorted(
+                (activity for activity in activities if activity["category"] in food_categories),
+                key=lambda activity: activity["distance_meters"],
+            )
+            other_activities = sorted(
+                (
+                    activity for activity in activities
+                    if activity["category"] not in landmark_categories
+                    and activity["category"] not in food_categories
+                ),
+                key=lambda activity: activity["distance_meters"],
+            )
+            return landmarks[:20] + food_places[:18] + other_activities[:10]
         except (httpx.HTTPError, ValueError) as exc:
             last_error = exc
 

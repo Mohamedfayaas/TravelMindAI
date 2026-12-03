@@ -62,12 +62,55 @@ interface TokenResponse {
   token_type: string;
 }
 
+export interface AuthActionResponse {
+  message: string;
+  debug_action_url?: string | null;
+}
+
 export const authAPI = {
   signup: async (email: string, password: string) => {
-    const response = await api.post<TokenResponse>('/auth/signup', {
+    const response = await api.post<AuthActionResponse>('/auth/signup', {
       email,
       password,
     });
+    return response.data;
+  },
+
+  verifyEmail: async (token: string) => {
+    const response = await api.post<AuthActionResponse>('/auth/verify-email', { token });
+    return response.data;
+  },
+
+  resendVerification: async (email: string) => {
+    const response = await api.post<AuthActionResponse>('/auth/verify-email/resend', { email });
+    return response.data;
+  },
+
+  requestPasswordReset: async (email: string) => {
+    const response = await api.post<AuthActionResponse>('/auth/password-reset/request', { email });
+    return response.data;
+  },
+
+  confirmPasswordReset: async (token: string, password: string) => {
+    const response = await api.post<AuthActionResponse>('/auth/password-reset/confirm', {
+      token,
+      password,
+    });
+    return response.data;
+  },
+
+  exportData: async () => {
+    const response = await api.get<Blob>('/auth/me/export', { responseType: 'blob' });
+    return response.data;
+  },
+
+  requestAccountDeletion: async () => {
+    const response = await api.post<AuthActionResponse>('/auth/me/delete');
+    return response.data;
+  },
+
+  restoreAccount: async (token: string) => {
+    const response = await api.post<AuthActionResponse>('/auth/restore-account', { token });
     return response.data;
   },
 
@@ -100,7 +143,7 @@ export const tripsAPI = {
     interests: string[];
   }) => {
     const response = await api.post<{ destination: string; reason?: string }>(
-      '/surprise-me',
+      '/trips/surprise-me',
       preferences
     );
     return response.data;
@@ -270,7 +313,10 @@ export const realtimeAPI = {
     return response.data;
   },
   getRate: async (base: string, target: string) => {
-    const response = await api.get('/realtime/currency/rate', { params: { base, target } });
+    const response = await api.get<{ base: string; target: string; rate: number }>(
+      '/realtime/currency/rate',
+      { params: { base, target } },
+    );
     return response.data;
   },
   convert: async (amount: number, base: string, target: string) => {

@@ -1,6 +1,7 @@
 """FastAPI application initialization — routers, middleware, CORS, exception handlers."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import traceback
 from contextlib import asynccontextmanager
@@ -16,6 +17,8 @@ from app.core.error_logger import log_error_to_db
 from app.core.logging_handler import DBLogHandler
 from app.core.security import decode_access_token
 from app.core.logging_context import request_path_var, user_id_var
+from app.services.transport_status_monitor import run_transport_status_monitor
+from app.services.account_cleanup_service import run_account_purge_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +84,26 @@ async def lifespan(app: FastAPI):
         logger.info("DBLogHandler attached to root logger")
     except Exception:
         logger.exception("Failed to attach DBLogHandler")
+    transport_monitor_task = None
+    if settings.AVIATIONSTACK_API_KEY or settings.INDIAN_RAIL_API_KEY:
+        transport_monitor_task = asyncio.create_task(run_transport_status_monitor())
+        logger.info("Background transport status monitor started")
+    else:
+        logger.info("Background transport status monitor disabled; no provider keys configured")
+    account_purge_task = asyncio.create_task(run_account_purge_monitor())
     yield
     # Shutdown
+    if transport_monitor_task is not None:
+        transport_monitor_task.cancel()
+        try:
+            await transport_monitor_task
+        except asyncio.CancelledError:
+            pass
+    account_purge_task.cancel()
+    try:
+        await account_purge_task
+    except asyncio.CancelledError:
+        pass
     # Remove DB log handler so it can close cleanly
     try:
         if db_log_handler is not None:
