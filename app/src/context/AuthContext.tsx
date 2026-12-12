@@ -19,6 +19,17 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const CACHED_USER_KEY = 'travelmind:cached-user';
 
+function getAuthErrorMessage(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    if (!error.response) {
+      return 'Cannot reach the server. Make sure the backend is running at http://127.0.0.1:8000.';
+    }
+    const detail = error.response.data?.detail;
+    if (typeof detail === 'string') return detail;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 function readCachedUser(): User | null {
   const serialized = localStorage.getItem(CACHED_USER_KEY);
   if (!serialized) return null;
@@ -83,7 +94,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     try {
-      const response = await authAPI.login(email, password);
+      const normalizedEmail = email.trim().toLowerCase();
+      const response = await authAPI.login(normalizedEmail, password);
       localStorage.setItem('token', response.access_token);
       const userData = await authAPI.getMe();
       if (!userData) {
@@ -98,11 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(userData);
       toast.success('Welcome back!');
     } catch (error) {
-      const message = axios.isAxiosError(error)
-        ? error.response?.data?.detail ?? error.message
-        : error instanceof Error
-        ? error.message
-        : 'Login failed';
+      const message = getAuthErrorMessage(error, 'Login failed');
       toast.error(message);
       throw error;
     }
@@ -110,15 +118,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signup = useCallback(async (email: string, password: string) => {
     try {
-      const response = await authAPI.signup(email, password);
+      const normalizedEmail = email.trim().toLowerCase();
+      const response = await authAPI.signup(normalizedEmail, password);
       toast.success(response.message);
       return response;
     } catch (error) {
-      const message = axios.isAxiosError(error)
-        ? error.response?.data?.detail ?? error.message
-        : error instanceof Error
-        ? error.message
-        : 'Signup failed';
+      const message = getAuthErrorMessage(error, 'Signup failed');
       toast.error(message);
       throw error;
     }

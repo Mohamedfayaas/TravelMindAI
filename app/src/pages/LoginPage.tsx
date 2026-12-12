@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
+import axios from 'axios';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,8 +36,10 @@ export default function LoginPage() {
     try {
       await login(email, password);
       navigate('/dashboard');
-    } catch {
-      // Error is handled by auth context toast
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 403) {
+        navigate(`/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -147,7 +150,10 @@ export default function LoginPage() {
             <Link to="/forgot-password" className="text-teal-600 hover:text-teal-700 font-medium">
               Forgot password?
             </Link>
-            <Link to="/verify-email" className="text-teal-600 hover:text-teal-700 font-medium">
+            <Link
+              to={`/verify-email${email ? `?email=${encodeURIComponent(email.trim().toLowerCase())}` : ''}`}
+              className="text-teal-600 hover:text-teal-700 font-medium"
+            >
               Verify email
             </Link>
           </div>

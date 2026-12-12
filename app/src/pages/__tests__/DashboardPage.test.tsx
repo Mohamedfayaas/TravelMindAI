@@ -73,7 +73,7 @@ describe('DashboardPage', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'New Delhi' })).toBeTruthy();
-    expect(screen.getByRole('img', { name: 'Red Fort, Delhi' }).getAttribute('src'))
+    expect((await screen.findByRole('img', { name: 'Red Fort, Delhi' })).getAttribute('src'))
       .toBe('https://images.example.test/delhi-red-fort.jpg');
     expect(screen.getByText('Upcoming')).toBeTruthy();
     expect(screen.getByText('01/12/2099 – 03/12/2099')).toBeTruthy();

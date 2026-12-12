@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { realtimeAPI } from '@/services/api';
 
 type Props = {};
 
@@ -23,7 +24,7 @@ export default function CurrencyConverter(_: Props) {
         <div>
           <Button onClick={async () => {
             try {
-              const res = await (await import('@/services/api')).realtimeAPI.convert(amount, base, target);
+              const res = await realtimeAPI.convert(amount, base, target);
               setResult(res.converted);
             } catch (e) {
               console.error(e);

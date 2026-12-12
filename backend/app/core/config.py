@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = "change-me-in-production"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_HOURS: int = 24
-    FRONTEND_BASE_URL: str = "http://127.0.0.1:4173"
+    FRONTEND_BASE_URL: str = "http://127.0.0.1:5174"
     AUTH_ACTION_TOKEN_EXPIRE_MINUTES: int = 30
 
     # SMTP email delivery
@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # CORS
-    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://localhost:4173,http://127.0.0.1:4173,http://127.0.0.1:3001,http://localhost:3001,http://127.0.0.1:5173,http://127.0.0.1:8000"
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:5174,http://localhost:3000,http://localhost:4173,http://127.0.0.1:4173,http://127.0.0.1:3001,http://localhost:3001,http://127.0.0.1:5173,http://127.0.0.1:5174,http://127.0.0.1:8000"
 
     # External APIs
     WEATHER_API_KEY: Optional[str] = None

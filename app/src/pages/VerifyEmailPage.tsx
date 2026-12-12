@@ -35,7 +35,7 @@ export default function VerifyEmailPage() {
         setStatus('error');
         setMessage('This verification link is invalid or expired. Request a new one below.');
       });
-  }, [token]);
+  }, [token, email, navigate]);
 
   const resend = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -83,7 +83,7 @@ export default function VerifyEmailPage() {
         )}
         {debugActionUrl && status !== 'verified' && (
           <p className="text-sm">
-            Development link:{' '}
+            Development verification link:{' '}
             <a className="text-teal-700 underline" href={debugActionUrl}>
               Verify email
             </a>

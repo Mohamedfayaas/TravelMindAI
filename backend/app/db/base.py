@@ -1,6 +1,7 @@
 """SQLAlchemy 2.0 async database setup — engine, session, base."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import (
@@ -14,6 +15,16 @@ from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
 
 
+def _database_url() -> str:
+    database_url = settings.DATABASE_URL
+    relative_prefix = "sqlite+aiosqlite:///./"
+    if not database_url.startswith(relative_prefix):
+        return database_url
+
+    database_path = (settings.env_file_path.parent / database_url[len(relative_prefix):]).resolve()
+    return f"sqlite+aiosqlite:///{database_path.as_posix()}"
+
+
 class Base(DeclarativeBase):
     """Base class for all ORM models."""
 
@@ -23,7 +34,7 @@ class Base(DeclarativeBase):
 # ── Engine ──────────────────────────────────────────────────────────
 
 engine = create_async_engine(
-    settings.DATABASE_URL,
+    _database_url(),
     echo=settings.DEBUG and settings.ENVIRONMENT == "development",
     future=True,
     # SQLite-specific: avoid thread affinity and allow transient write locks to clear.

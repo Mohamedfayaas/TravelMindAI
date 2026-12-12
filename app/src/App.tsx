@@ -1,27 +1,32 @@
+import { lazy, Suspense } from 'react';
 import { Routes, Route } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from '@/context/AuthContext';
 import { Navbar } from '@/components/Navbar';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
-import LandingPage from '@/pages/LandingPage';
-import LoginPage from '@/pages/LoginPage';
-import SignupPage from '@/pages/SignupPage';
-import VerifyEmailPage from '@/pages/VerifyEmailPage';
-import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
-import ResetPasswordPage from '@/pages/ResetPasswordPage';
-import RestoreAccountPage from '@/pages/RestoreAccountPage';
-import DashboardPage from '@/pages/DashboardPage';
-import TripPlannerPage from '@/pages/TripPlannerPage';
-import ItineraryPage from '@/pages/ItineraryPage';
-import OfflineTripPage from '@/pages/OfflineTripPage';
-import PackingAssistantPage from '@/pages/PackingAssistantPage';
-import PreferencesPage from '@/pages/PreferencesPage';
-import AdminDashboardPage from '@/pages/AdminDashboardPage';
-import RealtimePage from '@/pages/RealtimePage';
-import BudgetPage from '@/pages/BudgetPage';
-import { PublicTripPage } from '@/pages/PublicTripPage';
 import { TripReminderManager } from '@/components/TripReminderManager';
 import './App.css';
+
+const LandingPage = lazy(() => import('@/pages/LandingPage'));
+const LoginPage = lazy(() => import('@/pages/LoginPage'));
+const SignupPage = lazy(() => import('@/pages/SignupPage'));
+const VerifyEmailPage = lazy(() => import('@/pages/VerifyEmailPage'));
+const ForgotPasswordPage = lazy(() => import('@/pages/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('@/pages/ResetPasswordPage'));
+const RestoreAccountPage = lazy(() => import('@/pages/RestoreAccountPage'));
+const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
+const TripPlannerPage = lazy(() => import('@/pages/TripPlannerPage'));
+const ItineraryPage = lazy(() => import('@/pages/ItineraryPage'));
+const OfflineTripPage = lazy(() => import('@/pages/OfflineTripPage'));
+const PackingAssistantPage = lazy(() => import('@/pages/PackingAssistantPage'));
+const PreferencesPage = lazy(() => import('@/pages/PreferencesPage'));
+const AdminDashboardPage = lazy(() => import('@/pages/AdminDashboardPage'));
+const RealtimePage = lazy(() => import('@/pages/RealtimePage'));
+const BudgetPage = lazy(() => import('@/pages/BudgetPage'));
+const PublicTripPage = lazy(async () => {
+  const module = await import('@/pages/PublicTripPage');
+  return { default: module.PublicTripPage };
+});
 
 function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -61,6 +66,7 @@ function App() {
           },
         }}
       />
+      <Suspense fallback={<div className="p-6" role="status">Loading page...</div>}>
       <Routes>
         {/* Public Routes */}
         <Route path="/" element={<LandingPage />} />
@@ -164,6 +170,7 @@ function App() {
           }
         />
       </Routes>
+      </Suspense>
     </AuthProvider>
   );
 }
